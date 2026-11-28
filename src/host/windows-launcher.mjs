@@ -604,16 +604,112 @@ Write-Output $count
   };
 }
 
-export function findT3Executable(paths) {
-  if (!paths.t3InstallDir || !existsSync(paths.t3InstallDir)) return '';
+function extractExeFromT3CliScript(t3Root) {
+  if (!t3Root) return '';
+  const cliPath = join(t3Root, 'bin', 't3.cmd');
+  if (!existsSync(cliPath)) return '';
   try {
-    const exe = readdirSync(paths.t3InstallDir, { withFileTypes: true }).find(
+    const content = readFileSync(cliPath, 'utf8');
+    const matches = content.matchAll(/"([^"\r\n]+\.exe)"/gi);
+    for (const m of matches) {
+      const candidate = String(m[1] || '').trim();
+      if (candidate && isVerifiedT3Target(candidate) && existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  } catch {}
+  return '';
+}
+
+function extractExeFromLauncherBackup(backupPath) {
+  if (!backupPath || !existsSync(backupPath)) return '';
+  try {
+    const backup = loadBackup(backupPath);
+    for (const entry of Object.values(backup?.managed || {})) {
+      const candidate = String(entry?.originalTarget || '').trim();
+      if (candidate && isVerifiedT3Target(candidate) && existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  } catch {}
+  return '';
+}
+
+function findExeInDirectory(dir) {
+  if (!dir || !existsSync(dir)) return '';
+  try {
+    const exe = readdirSync(dir, { withFileTypes: true }).find(
       entry => entry.isFile() && isVerifiedT3Target(entry.name)
     );
-    return exe ? join(paths.t3InstallDir, exe.name) : '';
+    return exe ? join(dir, exe.name) : '';
   } catch {
     return '';
   }
+}
+
+export function resolveT3ExecutableInfo(paths = {}, { customExePath = '' } = {}) {
+  const normalizedCustom = String(customExePath || '').trim().replace(/^"(.*)"$/, '$1').trim();
+  if (normalizedCustom) {
+    const customExists = /\.exe$/i.test(normalizedCustom) && existsSync(normalizedCustom);
+    if (customExists) {
+      return {
+        executablePath: normalizedCustom,
+        source: 'custom',
+        customExecutablePath: normalizedCustom,
+        customValid: true
+      };
+    }
+  }
+
+  const installDirs = new Set();
+  if (paths.t3InstallDir) installDirs.add(paths.t3InstallDir);
+  if (paths.localAppData) {
+    installDirs.add(join(paths.localAppData, 'Programs', 't3code'));
+    installDirs.add(join(paths.localAppData, 'Programs', 'T3 Code'));
+    installDirs.add(join(paths.localAppData, 'Programs', 'T3 Code (Nightly)'));
+  }
+  for (const dir of installDirs) {
+    const found = findExeInDirectory(dir);
+    if (found) {
+      return {
+        executablePath: found,
+        source: 'installDir',
+        customExecutablePath: normalizedCustom,
+        customValid: !normalizedCustom
+      };
+    }
+  }
+
+  const fromCli = extractExeFromT3CliScript(paths.t3Root);
+  if (fromCli) {
+    return {
+      executablePath: fromCli,
+      source: 'cliScript',
+      customExecutablePath: normalizedCustom,
+      customValid: !normalizedCustom
+    };
+  }
+
+  const fromBackup = extractExeFromLauncherBackup(paths.launcherBackupPath);
+  if (fromBackup) {
+    return {
+      executablePath: fromBackup,
+      source: 'backup',
+      customExecutablePath: normalizedCustom,
+      customValid: !normalizedCustom
+    };
+  }
+
+  return {
+    executablePath: '',
+    source: 'none',
+    customExecutablePath: normalizedCustom,
+    customValid: !normalizedCustom
+  };
+}
+
+export function findT3Executable(paths, { customExePath = '' } = {}) {
+  return resolveT3ExecutableInfo(paths, { customExePath }).executablePath;
 }
 
 export function isT3ProcessRunning({ runner = spawnSync } = {}) {
@@ -631,9 +727,15 @@ export function isT3ProcessRunning({ runner = spawnSync } = {}) {
   }
 }
 
-export async function launchT3WithDebugPort(paths, extraArgs = [], { env = undefined } = {}) {
-  const exe = findT3Executable(paths);
-  if (!exe) return { ok: false, error: '未找到 T3 Code 可执行文件' };
+export async function launchT3WithDebugPort(paths, extraArgs = [], { env = undefined, customExePath = '' } = {}) {
+  const info = resolveT3ExecutableInfo(paths, { customExePath });
+  const exe = info.executablePath;
+  if (!exe) {
+    const errMsg = info.customExecutablePath && !info.customValid
+      ? '自定义 T3 Code 路径不存在，且未能自动检测到安装位置，请在设置中重新指定'
+      : '未找到 T3 Code 可执行文件，请在「设置 → 系统」中手动指定路径';
+    return { ok: false, error: errMsg };
+  }
   const cleanArgs = Array.isArray(extraArgs) ? extraArgs.filter(a => typeof a === 'string') : [];
   const hasFlag = cleanArgs.some(a => DEBUG_TOKEN.test(a));
   const finalArgs = hasFlag ? cleanArgs : [DEBUG_FLAG, ...cleanArgs];
@@ -649,7 +751,7 @@ export async function launchT3WithDebugPort(paths, extraArgs = [], { env = undef
     return { ok: false, error: err.message };
   }
   child.unref();
-  return { ok: true, exe, pid: child.pid, args: finalArgs };
+  return { ok: true, exe, source: info.source, pid: child.pid, args: finalArgs };
 }
 
 /**
@@ -1018,15 +1120,29 @@ Write-Output $count
   };
 }
 
-/**
- * Inspect whether the T3 Code desktop UI main process is running and whether it has
- * a CDP remote debugging port flag. Excludes renderer/gpu/utility children and acp-mcp-bridge helpers.
- */
-export function inspectT3ProcessState({ runner = runPowerShell } = {}) {
-  if (process.platform !== 'win32') {
+function parseInspectedT3ProcessOutput(stdout) {
+  if (!stdout) {
     return { ok: true, running: false, mainPid: null, hasDebugFlag: false, exePath: '', debugPort: null };
   }
-  const ps = `
+  const parsed = JSON.parse(stdout);
+  const list = Array.isArray(parsed) ? parsed : [parsed];
+  const first = list.find(item => item && item.pid);
+  if (!first) {
+    return { ok: true, running: false, mainPid: null, hasDebugFlag: false, exePath: '', debugPort: null };
+  }
+  const hasFlag = list.some(item => hasDebugArg(item.cmd || ''));
+  const port = list.map(item => parseDebugPortFromArgs(item.cmd || '')).find(p => p !== null) ?? null;
+  return {
+    ok: true,
+    running: true,
+    mainPid: Number(first.pid),
+    hasDebugFlag: hasFlag,
+    exePath: first.exe || '',
+    debugPort: port
+  };
+}
+
+const INSPECT_T3_PROCESS_PS = `
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $procs = Get-CimInstance Win32_Process -Filter "Name LIKE 'T3%Code%.exe' OR Name LIKE 't3code%.exe'" -ErrorAction SilentlyContinue
 $mains = @()
@@ -1041,32 +1157,96 @@ foreach ($p in $procs) {
 }
 $mains | ConvertTo-Json -Compress -Depth 3
 `;
-  const res = runner(ps, {});
+
+/**
+ * Inspect whether the T3 Code desktop UI main process is running and whether it has
+ * a CDP remote debugging port flag. Excludes renderer/gpu/utility children and acp-mcp-bridge helpers.
+ */
+export function inspectT3ProcessState({ runner = runPowerShell } = {}) {
+  if (process.platform !== 'win32') {
+    return { ok: true, running: false, mainPid: null, hasDebugFlag: false, exePath: '', debugPort: null };
+  }
+  const res = runner(INSPECT_T3_PROCESS_PS, {});
   if (!res.ok) {
     return { ok: false, running: isT3ProcessRunning(), mainPid: null, hasDebugFlag: false, exePath: '', debugPort: null, error: res.stderr };
   }
-  if (!res.stdout) {
+  try {
+    return parseInspectedT3ProcessOutput(res.stdout);
+  } catch (err) {
+    return { ok: false, running: isT3ProcessRunning(), mainPid: null, hasDebugFlag: false, exePath: '', debugPort: null, error: err?.message };
+  }
+}
+
+export async function inspectT3ProcessStateAsync({ runner = runPowerShellAsync, signal, timeoutMs = 8000 } = {}) {
+  if (process.platform !== 'win32') {
     return { ok: true, running: false, mainPid: null, hasDebugFlag: false, exePath: '', debugPort: null };
+  }
+  const res = await runner(INSPECT_T3_PROCESS_PS, {}, { signal, timeoutMs });
+  if (!res.ok) {
+    return { ok: false, running: false, mainPid: null, hasDebugFlag: false, exePath: '', debugPort: null, error: res.stderr };
+  }
+  try {
+    return parseInspectedT3ProcessOutput(res.stdout);
+  } catch (err) {
+    return { ok: false, running: false, mainPid: null, hasDebugFlag: false, exePath: '', debugPort: null, error: err?.message };
+  }
+}
+
+/**
+ * Restore (if minimized) and bring an existing T3 Code main window to the foreground.
+ */
+export async function focusT3WindowAsync({ targetExe = '', runner = runPowerShellAsync, signal, timeoutMs = 6000 } = {}) {
+  if (process.platform !== 'win32') {
+    return { ok: false, focused: false, reason: '仅支持 Windows' };
+  }
+  const ps = `
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class T3WinFocus {
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+}
+"@ -ErrorAction SilentlyContinue
+$targetExe = [string]$env:T3TOOLS_TARGET_EXE
+$procs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+  $n = $_.ProcessName.ToLowerInvariant()
+  ($n.StartsWith('t3 code') -or $n.StartsWith('t3code') -or $n.StartsWith('t3-code') -or $n.StartsWith('t3_code')) -and
+  -not ($n.Contains('uninstall') -or $n.Contains('helper') -or $n.Contains('update')) -and
+  $_.MainWindowHandle -ne [IntPtr]::Zero
+}
+$chosen = $null
+if ($targetExe) {
+  foreach ($p in $procs) {
+    try { if ($p.Path -and $p.Path.Equals($targetExe, [StringComparison]::OrdinalIgnoreCase)) { $chosen = $p; break } } catch {}
+  }
+}
+if (-not $chosen) { $chosen = $procs | Select-Object -First 1 }
+if (-not $chosen) {
+  [PSCustomObject]@{ focused = $false; pid = 0 } | ConvertTo-Json -Compress
+  exit 0
+}
+$hwnd = $chosen.MainWindowHandle
+if ([T3WinFocus]::IsIconic($hwnd)) { [void][T3WinFocus]::ShowWindow($hwnd, 9) }
+[void][T3WinFocus]::BringWindowToTop($hwnd)
+[void][T3WinFocus]::SetForegroundWindow($hwnd)
+[PSCustomObject]@{ focused = $true; pid = [int]$chosen.Id } | ConvertTo-Json -Compress
+`;
+  const res = await runner(ps, { T3TOOLS_TARGET_EXE: String(targetExe || '') }, { signal, timeoutMs });
+  if (!res.ok || !res.stdout) {
+    return { ok: false, focused: false, reason: res.stderr || '未能定位 T3 Code 主窗口' };
   }
   try {
     const parsed = JSON.parse(res.stdout);
-    const list = Array.isArray(parsed) ? parsed : [parsed];
-    const first = list.find(item => item && item.pid);
-    if (!first) {
-      return { ok: true, running: false, mainPid: null, hasDebugFlag: false, exePath: '', debugPort: null };
+    if (parsed?.focused) {
+      return { ok: true, focused: true, pid: Number(parsed.pid) || null };
     }
-    const hasFlag = list.some(item => hasDebugArg(item.cmd || ''));
-    const port = list.map(item => parseDebugPortFromArgs(item.cmd || '')).find(p => p !== null) ?? null;
-    return {
-      ok: true,
-      running: true,
-      mainPid: Number(first.pid),
-      hasDebugFlag: hasFlag,
-      exePath: first.exe || '',
-      debugPort: port
-    };
-  } catch (err) {
-    return { ok: false, running: isT3ProcessRunning(), mainPid: null, hasDebugFlag: false, exePath: '', debugPort: null, error: err?.message };
+    return { ok: false, focused: false, reason: '未找到可见的 T3 Code 窗口' };
+  } catch {
+    return { ok: false, focused: false, reason: '解析窗口激活结果失败' };
   }
 }
 
@@ -1080,10 +1260,10 @@ $mains | ConvertTo-Json -Compress -Depth 3
 export async function relaunchT3WithDebugPort(
   paths,
   extraArgs = [],
-  { runner = null, runnerAsync = null, launchImpl = launchT3WithDebugPort, env = undefined } = {}
+  { runner = null, runnerAsync = null, launchImpl = launchT3WithDebugPort, env = undefined, customExePath = '' } = {}
 ) {
-  const exe = findT3Executable(paths);
-  if (!exe) return { ok: false, error: '未找到 T3 Code 可执行文件' };
+  const exe = findT3Executable(paths, { customExePath });
+  if (!exe) return { ok: false, error: '未找到 T3 Code 可执行文件，请在「设置 → 系统」中手动指定路径' };
 
   if (process.platform === 'win32') {
     const ps = `
@@ -1183,7 +1363,8 @@ Start-Sleep -Milliseconds 300
         closeMeta = JSON.parse(closeRes.stdout.trim());
       }
     } catch {}
-    const launched = env ? await launchImpl(paths, extraArgs, { env }) : await launchImpl(paths, extraArgs);
+    const launchOpts = { ...(env ? { env } : {}), ...(customExePath ? { customExePath } : {}) };
+    const launched = Object.keys(launchOpts).length ? await launchImpl(paths, extraArgs, launchOpts) : await launchImpl(paths, extraArgs);
     if (closeMeta && launched && typeof launched === 'object') {
       return {
         ...launched,
@@ -1193,7 +1374,8 @@ Start-Sleep -Milliseconds 300
     return launched;
   }
 
-  return env ? await launchImpl(paths, extraArgs, { env }) : await launchImpl(paths, extraArgs);
+  const launchOpts = { ...(env ? { env } : {}), ...(customExePath ? { customExePath } : {}) };
+  return Object.keys(launchOpts).length ? await launchImpl(paths, extraArgs, launchOpts) : await launchImpl(paths, extraArgs);
 }
 
 const AUTOSTART_REG_KEY = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';

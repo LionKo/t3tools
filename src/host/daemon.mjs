@@ -20,11 +20,14 @@ import { createPrivacyGuard } from './privacy-guard.mjs';
 import {
   inspectShortcuts,
   inspectShortcutsAsync,
+  inspectT3ProcessStateAsync,
   isT3ProcessRunning,
   patchT3Launchers,
   patchT3LaunchersAsync,
   patchT3ShortcutsDebugArg,
   patchT3ShortcutsDebugArgAsync,
+  resolveT3ExecutableInfo,
+  focusT3WindowAsync,
   launchT3WithDebugPort,
   relaunchT3WithDebugPort
 } from './windows-launcher.mjs';
@@ -126,6 +129,10 @@ export async function startDaemon({
   autoExitGraceMs = 45000,
   autoExitPollMs = 15000,
   checkT3Running = isT3ProcessRunning,
+  launchT3Impl = launchT3WithDebugPort,
+  relaunchT3Impl = relaunchT3WithDebugPort,
+  inspectT3ProcessImpl = inspectT3ProcessStateAsync,
+  focusT3WindowImpl = focusT3WindowAsync,
   fetchImpl = undefined,
   enableRemoteUpdateCheck = true,
   enableAppUpdateCheck = enableRemoteUpdateCheck,
@@ -254,7 +261,127 @@ export async function startDaemon({
   let privacyApplySeq = 0;
   let privacyApplyPending = false;
   let cdpBlockChain = Promise.resolve();
+  let activeLaunchPromise = null;
   let activeRelaunchPromise = null;
+  let processProbeAbort = null;
+  let processProbeInFlight = false;
+  let cachedT3Process = { checkedAtMs: 0, running: false, hasDebugFlag: false, mainPid: null, exePath: '' };
+  const fastReattachTimers = new Set();
+
+  function scheduleFastCdpReattach(delays = [700, 1800, 3500]) {
+    if (!cdpHost || ctx.settings.get()?.autoAttachT3 === false) return;
+    for (const ms of delays) {
+      const t = setTimeout(() => {
+        fastReattachTimers.delete(t);
+        if (stopped || !cdpHost || ctx.settings.get()?.autoAttachT3 === false) return;
+        if (cdpHost.getStatus()?.connected) return;
+        cdpHost.reattachNow({ preserveDisabled: true }).catch(() => {});
+      }, ms);
+      t.unref?.();
+      fastReattachTimers.add(t);
+    }
+  }
+
+  function refreshT3ProcessStateAsync({ force = false } = {}) {
+    if (stopped || process.platform !== 'win32' || processProbeInFlight) return;
+    const now = Date.now();
+    if (!force && cachedT3Process.checkedAtMs > 0 && now - cachedT3Process.checkedAtMs < 4000) return;
+    processProbeInFlight = true;
+    processProbeAbort = new AbortController();
+    const signal = processProbeAbort.signal;
+    Promise.resolve()
+      .then(() => inspectT3ProcessImpl({ signal }))
+      .then(st => {
+        if (stopped || !st || st.ok === false) return;
+        cachedT3Process = {
+          checkedAtMs: Date.now(),
+          running: Boolean(st.running),
+          hasDebugFlag: Boolean(st.hasDebugFlag),
+          mainPid: st.mainPid || null,
+          exePath: st.exePath || ''
+        };
+      })
+      .catch(() => {})
+      .finally(() => {
+        processProbeInFlight = false;
+        processProbeAbort = null;
+      });
+  }
+
+  function runLaunchT3Async(opts = {}) {
+    if (activeLaunchPromise) return activeLaunchPromise;
+    activeLaunchPromise = (async () => {
+      const customExePath = String(ctx.settings.get()?.t3ExecutablePath || '').trim();
+      const exeInfo = resolveT3ExecutableInfo(ctx.paths, { customExePath });
+      const cdpConnected = Boolean(cdpHost?.getStatus()?.connected);
+
+      if (cdpConnected) {
+        const focused = await focusT3WindowImpl({ targetExe: exeInfo.executablePath || cachedT3Process.exePath || '' });
+        if (focused?.focused) {
+          return { ok: true, action: 'focused', alreadyRunning: true, pid: focused.pid || null, exe: exeInfo.executablePath || '' };
+        }
+        // Fallback: Electron single-instance lock brings existing window to foreground
+        const woken = await launchT3Impl(ctx.paths, [], { env: privacyGuard.getLaunchEnv(), customExePath });
+        return woken?.ok
+          ? { ...woken, action: 'focused', alreadyRunning: true }
+          : woken;
+      }
+
+      if (process.platform === 'win32') {
+        const proc = await inspectT3ProcessImpl().catch(() => null);
+        if (proc && proc.ok !== false) {
+          cachedT3Process = {
+            checkedAtMs: Date.now(),
+            running: Boolean(proc.running),
+            hasDebugFlag: Boolean(proc.hasDebugFlag),
+            mainPid: proc.mainPid || null,
+            exePath: proc.exePath || ''
+          };
+          if (proc.running && !proc.hasDebugFlag) {
+            if (opts?.relaunchIfNeeded) {
+              return runRelaunchT3Async();
+            }
+            return {
+              ok: false,
+              code: 'needs_restart',
+              running: true,
+              error: 'T3 Code 正在运行但未开启调试端口，请点击「重启并吸附」'
+            };
+          }
+          if (proc.running && proc.hasDebugFlag) {
+            const focused = await focusT3WindowImpl({ targetExe: proc.exePath || exeInfo.executablePath || '' });
+            scheduleFastCdpReattach([300, 1200]);
+            if (focused?.focused) {
+              return { ok: true, action: 'focused', alreadyRunning: true, pid: focused.pid || proc.mainPid || null, exe: proc.exePath || exeInfo.executablePath || '' };
+            }
+            const woken = await launchT3Impl(ctx.paths, [], { env: privacyGuard.getLaunchEnv(), customExePath });
+            return woken?.ok
+              ? { ...woken, action: 'focused', alreadyRunning: true }
+              : woken;
+          }
+        }
+      }
+
+      const res = await launchT3Impl(ctx.paths, [], { env: privacyGuard.getLaunchEnv(), customExePath });
+      if (res?.ok) {
+        cachedT3Process = {
+          checkedAtMs: Date.now(),
+          running: true,
+          hasDebugFlag: true,
+          mainPid: res.pid || null,
+          exePath: res.exe || exeInfo.executablePath || ''
+        };
+        scheduleFastCdpReattach([700, 1800, 3500]);
+        return { ...res, action: 'launched', alreadyRunning: false };
+      }
+      return res || { ok: false, error: '启动 T3 Code 失败' };
+    })()
+      .catch(err => ({ ok: false, error: err?.message || String(err) }))
+      .finally(() => {
+        activeLaunchPromise = null;
+      });
+    return activeLaunchPromise;
+  }
 
   function schedulePrivacyApply(nextPrivacyCfg, { waitBudgetMs = 1500 } = {}) {
     const seq = ++privacyApplySeq;
@@ -293,18 +420,21 @@ export async function startDaemon({
   function runRelaunchT3Async() {
     if (activeRelaunchPromise) return activeRelaunchPromise;
     privacyGuard.setExternalError('');
+    const customExePath = String(ctx.settings.get()?.t3ExecutablePath || '').trim();
     activeRelaunchPromise = Promise.resolve()
-      .then(() => relaunchT3WithDebugPort(ctx.paths, [], { env: privacyGuard.getLaunchEnv() }))
+      .then(() => relaunchT3Impl(ctx.paths, [], { env: privacyGuard.getLaunchEnv(), customExePath }))
       .then(res => {
         if (res?.ok === false) {
           privacyGuard.setExternalError(res.error || '重启 T3 Code 失败');
-        } else if (res?.ok && cdpHost && ctx.settings.get()?.autoAttachT3 !== false) {
-          const t = setTimeout(() => {
-            if (!stopped && ctx.settings.get()?.autoAttachT3 !== false) {
-              cdpHost.reattachNow({ preserveDisabled: true }).catch(() => {});
-            }
-          }, 2500);
-          t.unref?.();
+        } else if (res?.ok) {
+          cachedT3Process = {
+            checkedAtMs: Date.now(),
+            running: true,
+            hasDebugFlag: true,
+            mainPid: res.pid || null,
+            exePath: res.exe || ''
+          };
+          scheduleFastCdpReattach([900, 2200, 4000]);
         }
         return res;
       })
@@ -343,12 +473,33 @@ export async function startDaemon({
     }
     const settings = ctx.settings.get();
     const cdpStatus = cdpHost ? cdpHost.getStatus() : { connected: false, message: 'CDP 未启用', lastError: '' };
+    const exeInfo = resolveT3ExecutableInfo(ctx.paths, { customExePath: settings.t3ExecutablePath || '' });
+    if (cdpStatus.connected) {
+      cachedT3Process = {
+        ...cachedT3Process,
+        checkedAtMs: now,
+        running: true,
+        hasDebugFlag: true
+      };
+    } else if (fresh) {
+      refreshT3ProcessStateAsync({ force: true });
+    }
+    const t3App = {
+      installed: Boolean(exeInfo.executablePath),
+      executablePath: exeInfo.executablePath || cachedT3Process.exePath || '',
+      source: exeInfo.source,
+      customExecutablePath: exeInfo.customExecutablePath,
+      customValid: exeInfo.customValid,
+      running: Boolean(cdpStatus.connected || cachedT3Process.running),
+      hasDebugFlag: Boolean(cdpStatus.connected || cachedT3Process.hasDebugFlag)
+    };
     return {
       version: PLUGIN_VERSION,
       pid: process.pid,
       startedAtMs,
       httpUrl: `http://127.0.0.1:${boundPort}`,
       cdp: cdpStatus,
+      t3App,
       alerts: ctx.engine.getAlerts(),
       runtimeUpdates: ctx.engine.getRuntimeUpdates(now),
       appUpdate: appUpdater.getStatus(),
@@ -520,18 +671,7 @@ export async function startDaemon({
       refreshFixedShortcutPorts();
       return res;
     },
-    onLaunchT3: async () => {
-      const res = await launchT3WithDebugPort(ctx.paths, [], { env: privacyGuard.getLaunchEnv() });
-      if (res.ok && cdpHost && ctx.settings.get()?.autoAttachT3 !== false) {
-        const t = setTimeout(() => {
-          if (!stopped && ctx.settings.get()?.autoAttachT3 !== false) {
-            cdpHost.reattachNow({ preserveDisabled: true }).catch(() => {});
-          }
-        }, 2000);
-        t.unref?.();
-      }
-      return res;
-    },
+    onLaunchT3: async body => runLaunchT3Async(body || {}),
     onRelaunchT3: async () => runRelaunchT3Async(),
     onShutdown: async () => {
       await stop('HTTP shutdown request');
@@ -651,6 +791,9 @@ export async function startDaemon({
     appUpdater.stop();
     ctx.folderSync.stop?.();
     try { shortcutSetupAbort?.abort(); } catch {}
+    try { processProbeAbort?.abort(); } catch {}
+    for (const t of fastReattachTimers) clearTimeout(t);
+    fastReattachTimers.clear();
     if (initialSyncTimer) {
       clearTimeout(initialSyncTimer);
       initialSyncTimer = null;

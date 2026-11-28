@@ -1000,8 +1000,16 @@
     if (storedHm) initialHeatmapMetric = normalizeHeatmapMetric(storedHm);
   } catch {}
 
+  let initialSettingsSection = 'general';
+  try {
+    const storedSec = localStorage.getItem('t3tools.settingsSection');
+    if (storedSec) initialSettingsSection = normalizeSettingsSection(storedSec);
+  } catch {}
+  const openSettingsDetails = new Set();
+
   let dashState = {
     tab: 'overview',
+    settingsSection: initialSettingsSection,
     preset: initialDashPreset,
     account: 'all',
     machine: 'all',
@@ -1887,6 +1895,12 @@
       overlayMount.contentEl.addEventListener('click', onDashboardClick);
       overlayMount.contentEl.addEventListener('change', onDashboardChange);
       overlayMount.contentEl.addEventListener('input', onDashboardInput);
+      overlayMount.contentEl.addEventListener('toggle', e => {
+        const key = e.target?.getAttribute?.('data-pt-details-key');
+        if (!key) return;
+        if (e.target.open) openSettingsDetails.add(key);
+        else openSettingsDetails.delete(key);
+      }, true);
       document.body.appendChild(overlayMount.host);
       partialRequestsOnly = false;
     }
@@ -1923,6 +1937,7 @@
       statusData: effectiveStatus,
       fallbackSettings: lastSettings || lastLive?.settings,
       remoteBridgeUi,
+      openSettingsDetails,
       dismissedAppUpdateVer,
       loading: dashLoading,
       error: dashError,
@@ -2009,12 +2024,16 @@
       refreshDashboard({ force: true });
     } else if (action === 'open-app-update-settings') {
       dashState.tab = 'settings';
+      dashState.settingsSection = 'system';
+      try { localStorage.setItem('t3tools.settingsSection', 'system'); } catch {}
       dashboardOpen = true;
       renderDashboardOverlay({ resetScroll: true });
       fetchOverlayStatus({ fresh: true });
       if (!lastDash) refreshDashboard({ force: false });
     } else if (action === 'open-remote-bridge-settings') {
       dashState.tab = 'settings';
+      dashState.settingsSection = 'sync';
+      try { localStorage.setItem('t3tools.settingsSection', 'sync'); } catch {}
       dashboardOpen = true;
       renderDashboardOverlay({ resetScroll: true });
       fetchOverlayStatus({ fresh: true });
@@ -2362,7 +2381,7 @@
       }
       if (action === 'open-standalone-bridge-settings') {
         if (!e.isTrusted) return;
-        window.open(`${apiBase}/?view=settings`, '_blank', 'noopener,noreferrer');
+        window.open(`${apiBase}/?view=settings&section=sync`, '_blank', 'noopener,noreferrer');
         return;
       }
       if (action === 'prompt-test-bridge-peer') {
@@ -2623,6 +2642,12 @@
       refreshDashboard();
       return;
     }
+    const settingsTabEl = target.closest?.('[data-pt-settings-tab]');
+    if (settingsTabEl) {
+      dashState.settingsSection = syncSettingsTabsDom(overlayMount?.contentEl, settingsTabEl.getAttribute('data-pt-settings-tab'));
+      try { localStorage.setItem('t3tools.settingsSection', dashState.settingsSection); } catch {}
+      return;
+    }
     const tabEl = target.closest?.('[data-pt-tab]');
     if (tabEl) {
       closePtPopMenu();
@@ -2775,7 +2800,11 @@
         if (updated) {
           settingsRevision++;
           lastSettings = updated;
+          if (lastLive) lastLive.settings = updated;
           if (lastStatus) lastStatus.settings = updated;
+          if (key === 'enabled' || key === 'mode' || target.type === 'number') {
+            renderDashboardOverlay();
+          }
         }
         showOverlayToast('设置已保存');
       } catch (err) {
@@ -2795,6 +2824,7 @@
           if (lastLive) lastLive.settings = updated;
           if (lastStatus) lastStatus.settings = updated;
           renderLiveWidgets();
+          if (key === 'showOverviewCard') renderDashboardOverlay();
           if (key === 'sidebarUsageRange') pollLive({ force: true });
         }
         showOverlayToast('设置已保存');

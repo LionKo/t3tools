@@ -49,8 +49,19 @@ namespace T3ToolsTray
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool DestroyIcon(IntPtr hIcon);
 
+        public const int SW_RESTORE = 9;
+
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool BringWindowToTop(IntPtr hWnd);
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -2065,6 +2076,14 @@ namespace T3ToolsTray
                 {
                     SafeInvoke(delegate { ConfirmAndRelaunchT3(); });
                 }
+                else if (action == "focusT3Window")
+                {
+                    SafeInvoke(delegate { FocusOrLaunchT3Code(); });
+                }
+                else if (action == "pickT3Executable")
+                {
+                    SafeInvoke(delegate { PickT3Executable(); });
+                }
                 else if (action == "checkAppUpdate")
                 {
                     TriggerAppUpdateCheck();
@@ -2155,7 +2174,7 @@ namespace T3ToolsTray
                 }
                 else
                 {
-                    ShowMainWindow(_balloonMode == "errors" ? "errors" : null);
+                    ShowMainWindow(_balloonMode == "errors" ? "errors" : (_balloonMode == "settings" ? "settings" : null));
                 }
             };
             _trayIcon.MouseUp += delegate(object s, MouseEventArgs me)
@@ -2245,6 +2264,32 @@ namespace T3ToolsTray
                 "\uE80F",
                 delegate { ShowMainWindow(); }
             ));
+            if (_cdpConnected || (_t3UiRunning && !_autoAttach))
+            {
+                entries.Add(FluentTrayMenuEntry.Item(
+                    "切换到 T3 Code",
+                    "\uE8A7",
+                    delegate { FocusOrLaunchT3Code(); }
+                ));
+            }
+            else if (_t3UiRunning)
+            {
+                entries.Add(FluentTrayMenuEntry.Item(
+                    "重启 T3 Code 并吸附",
+                    "\uE72C",
+                    delegate { ConfirmAndRelaunchT3(); },
+                    true
+                ));
+            }
+            else
+            {
+                entries.Add(FluentTrayMenuEntry.Item(
+                    "启动 T3 Code",
+                    "\uE768",
+                    delegate { LaunchT3Code(); },
+                    true
+                ));
+            }
             entries.Add(FluentTrayMenuEntry.Item("检查更新", "\uE896", delegate { TriggerAppUpdateCheck(); }));
             entries.Add(FluentTrayMenuEntry.Item(
                 "重启",
@@ -2722,25 +2767,25 @@ namespace T3ToolsTray
             return false;
         }
 
-        private static bool IsT3CodeUiRunning()
+        private static IntPtr FindT3CodeMainWindowHandle()
         {
             try
             {
-                bool found = false;
+                IntPtr found = IntPtr.Zero;
                 Process[] all = Process.GetProcesses();
                 for (int i = 0; i < all.Length; i++)
                 {
                     Process p = all[i];
                     try
                     {
-                        if (found) continue;
+                        if (found != IntPtr.Zero) continue;
                         string name = p.ProcessName;
                         if (string.IsNullOrEmpty(name)) continue;
                         string lower = name.ToLowerInvariant();
                         bool match = lower.StartsWith("t3 code") || lower.StartsWith("t3code") || lower.StartsWith("t3-code") || lower.StartsWith("t3_code");
                         if (!match) continue;
                         if (lower.Contains("uninstall") || lower.Contains("helper") || lower.Contains("update")) continue;
-                        if (p.MainWindowHandle != IntPtr.Zero) found = true;
+                        if (p.MainWindowHandle != IntPtr.Zero) found = p.MainWindowHandle;
                     }
                     catch { }
                     finally
@@ -2751,7 +2796,29 @@ namespace T3ToolsTray
                 return found;
             }
             catch { }
-            return false;
+            return IntPtr.Zero;
+        }
+
+        private static bool IsT3CodeUiRunning()
+        {
+            return FindT3CodeMainWindowHandle() != IntPtr.Zero;
+        }
+
+        private static bool TryFocusT3CodeWindow()
+        {
+            IntPtr hwnd = FindT3CodeMainWindowHandle();
+            if (hwnd == IntPtr.Zero) return false;
+            try
+            {
+                if (NativeMethods.IsIconic(hwnd))
+                {
+                    NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
+                }
+                NativeMethods.BringWindowToTop(hwnd);
+                NativeMethods.SetForegroundWindow(hwnd);
+                return true;
+            }
+            catch { return false; }
         }
 
         private void PollStatusAsync()
@@ -3259,6 +3326,131 @@ namespace T3ToolsTray
                     if (oldForm != null) oldForm.Dispose();
                 }
             }
+        }
+
+        private void FocusOrLaunchT3Code()
+        {
+            if (TryFocusT3CodeWindow())
+            {
+                PushToastToWebView("已切换到 T3 Code");
+                return;
+            }
+            LaunchT3Code();
+        }
+
+        private void LaunchT3Code()
+        {
+            if (TryFocusT3CodeWindow())
+            {
+                if (_cdpConnected || !_autoAttach)
+                {
+                    PushToastToWebView("已切换到 T3 Code");
+                    return;
+                }
+                ConfirmAndRelaunchT3();
+                return;
+            }
+            PushToastToWebView("正在以吸附模式启动 T3 Code...");
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    if (!_ownsDaemon)
+                    {
+                        HandleExternalDaemonActionFallback("/api/t3/launch");
+                        PushToastToWebView("已启动 T3 Code，正在等待自动吸附...");
+                    }
+                    else
+                    {
+                        var resp = HttpPostJson(_daemonUrl + "/api/t3/launch", "{}", 15000);
+                        var data = GetDict(resp, "data");
+                        string act = GetString(data, "action", "launched");
+                        PushToastToWebView(act == "focused" ? "已切换到 T3 Code" : "已启动 T3 Code，正在等待自动吸附...");
+                    }
+                }
+                catch (WebException wex)
+                {
+                    var errBody = ReadWebExceptionJson(wex);
+                    string code = GetString(errBody, "code", "");
+                    string errMsg = GetString(errBody, "error", wex.Message);
+                    if (code == "needs_restart")
+                    {
+                        SafeInvoke(delegate { ConfirmAndRelaunchT3(); });
+                        return;
+                    }
+                    NotifyLaunchError(errMsg);
+                }
+                catch (Exception ex)
+                {
+                    NotifyLaunchError(ex.Message);
+                }
+                Thread.Sleep(700);
+                PollStatusAsync();
+                SafeInvoke(delegate { if (_webView != null && _webView.IsReady) _webView.PostJson("{\"type\":\"refresh\"}"); });
+            });
+        }
+
+        private void NotifyLaunchError(string errMsg)
+        {
+            string msg = string.IsNullOrEmpty(errMsg) ? "启动 T3 Code 失败" : errMsg;
+            PushToastToWebView("启动失败: " + msg);
+            SafeInvoke(delegate
+            {
+                if (!this.Visible && _trayIcon != null)
+                {
+                    try
+                    {
+                        _balloonMode = "settings";
+                        _trayIcon.ShowBalloonTip(4000, "启动 T3 Code 失败", msg, ToolTipIcon.Warning);
+                    }
+                    catch { }
+                }
+            });
+        }
+
+        private void PickT3Executable()
+        {
+            try
+            {
+                using (var dlg = new OpenFileDialog())
+                {
+                    dlg.Title = "选择 T3 Code 可执行文件";
+                    dlg.Filter = "T3 Code 可执行文件 (*.exe)|*.exe";
+                    dlg.CheckFileExists = true;
+                    dlg.Multiselect = false;
+                    string defaultDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\t3code");
+                    if (Directory.Exists(defaultDir)) dlg.InitialDirectory = defaultDir;
+                    if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.FileName))
+                    {
+                        var payload = new Dictionary<string, object>();
+                        payload["type"] = "t3ExePicked";
+                        payload["path"] = dlg.FileName;
+                        string json = _json.Serialize(payload);
+                        if (_webView != null && _webView.IsReady) _webView.PostJson(json);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                PushToastToWebView("选择文件失败: " + ex.Message);
+            }
+        }
+
+        private Dictionary<string, object> ReadWebExceptionJson(WebException wex)
+        {
+            try
+            {
+                if (wex == null || wex.Response == null) return null;
+                using (var stream = wex.Response.GetResponseStream())
+                {
+                    if (stream == null) return null;
+                    using (var reader = new StreamReader(stream, Encoding.UTF8))
+                    {
+                        return _json.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
+                    }
+                }
+            }
+            catch { return null; }
         }
 
         private void ConfirmAndRelaunchT3()

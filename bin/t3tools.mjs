@@ -127,7 +127,8 @@ async function cmdLaunch() {
 
   const settingsStore = createSettingsStore(paths.pluginSettingsPath);
   const privacyGuard = createPrivacyGuard({ paths, settings: settingsStore });
-  const launched = await launchT3WithDebugPort(paths, extraArgs, { env: privacyGuard.getLaunchEnv() });
+  const customExePath = settingsStore.get()?.t3ExecutablePath || '';
+  const launched = await launchT3WithDebugPort(paths, extraArgs, { env: privacyGuard.getLaunchEnv(), customExePath });
   if (!launched.ok) {
     console.error('启动 T3 Code 失败：', launched.error);
     process.exitCode = 1;
@@ -207,7 +208,8 @@ async function cmdRelaunchT3() {
   const paths = resolvePaths();
   const settingsStore = createSettingsStore(paths.pluginSettingsPath);
   const privacyGuard = createPrivacyGuard({ paths, settings: settingsStore });
-  const res = await relaunchT3WithDebugPort(paths, args.slice(1), { env: privacyGuard.getLaunchEnv() });
+  const customExePath = settingsStore.get()?.t3ExecutablePath || '';
+  const res = await relaunchT3WithDebugPort(paths, args.slice(1), { env: privacyGuard.getLaunchEnv(), customExePath });
   if (!res.ok) {
     console.error('重启 T3 Code 失败：', res.error);
     process.exitCode = 1;
@@ -255,7 +257,8 @@ async function cmdDoctor() {
   const inspected = process.platform === 'win32' ? inspectShortcuts(paths) : { ok: true, shortcuts: [], error: '' };
   const fixedPorts = inspected.shortcuts.map(s => s.fixedPort).filter(p => Number.isInteger(p) && p > 0);
   const devPorts = collectDevToolsPortCandidates(paths, fixedPorts);
-  const exe = findT3Executable(paths);
+  const settingsStore = createSettingsStore(paths.pluginSettingsPath);
+  const exe = findT3Executable(paths, { customExePath: settingsStore.get()?.t3ExecutablePath || '' });
   const daemonRunning = await probeRunningDaemon(paths.runtimeFilePath);
   const t3Process = process.platform === 'win32' ? inspectT3ProcessState() : { running: false, mainPid: null, hasDebugFlag: false };
   const trayAutoStart = process.platform === 'win32' ? getTrayAutoStartStatus() : { enabled: false };

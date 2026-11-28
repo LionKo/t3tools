@@ -1129,6 +1129,53 @@ const PT_SHARED_CSS = `
   white-space: nowrap;
   flex: 1 1 auto;
 }
+.side-launch-btn {
+  width: 100%;
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--pt-accent, #6366f1) 42%, transparent);
+  background: color-mix(in srgb, var(--pt-accent, #6366f1) 16%, var(--pt-surface, #1b1e25));
+  color: var(--pt-fg, #f3f4f6);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, opacity 0.14s ease;
+}
+.side-launch-btn:hover:not(:disabled) {
+  border-color: var(--pt-accent, #6366f1);
+  background: color-mix(in srgb, var(--pt-accent, #6366f1) 24%, var(--pt-surface, #1b1e25));
+}
+.side-launch-btn[data-mode="focus"] {
+  border-color: var(--pt-border, rgba(255,255,255,0.12));
+  background: var(--pt-surface, #1b1e25);
+}
+.side-launch-btn[data-mode="focus"]:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--pt-success, #22c55e) 50%, transparent);
+  background: color-mix(in srgb, var(--pt-success, #22c55e) 12%, var(--pt-surface, #1b1e25));
+}
+.side-launch-btn[data-mode="relaunch"] {
+  border-color: color-mix(in srgb, var(--pt-warning, #f59e0b) 45%, transparent);
+  background: color-mix(in srgb, var(--pt-warning, #f59e0b) 14%, var(--pt-surface, #1b1e25));
+}
+.side-launch-btn[data-mode="relaunch"]:hover:not(:disabled) {
+  border-color: var(--pt-warning, #f59e0b);
+  background: color-mix(in srgb, var(--pt-warning, #f59e0b) 22%, var(--pt-surface, #1b1e25));
+}
+.side-launch-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.side-launch-ic {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
 .app-main {
   flex: 1 1 auto;
   min-width: 0;
@@ -1241,13 +1288,144 @@ const PT_SHARED_CSS = `
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
+}
+.pt-settings-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--pt-surface, #1b1e25);
+  border: 1px solid var(--pt-border, rgba(255,255,255,0.08));
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  flex-wrap: wrap;
+}
+.pt-settings-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--pt-muted, #9ca3af);
+  border-radius: 7px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.pt-settings-tab:hover {
+  color: var(--pt-fg, #f3f4f6);
+  background: color-mix(in srgb, var(--pt-fg, #fff) 5%, transparent);
+}
+.pt-settings-tab.active {
+  background: var(--pt-card, #14161b);
+  border-color: color-mix(in srgb, var(--pt-accent, #6366f1) 30%, var(--pt-border, rgba(255,255,255,0.12)));
+  color: var(--pt-fg, #f3f4f6);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+}
+.pt-settings-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--pt-accent, #6366f1);
+}
+.pt-settings-tab-dot[data-tone="warning"] { background: var(--pt-warning, #f59e0b); }
+.pt-settings-tab-dot[data-tone="success"] { background: var(--pt-success, #22c55e); }
+.pt-settings-tab-count {
+  font-family: var(--pt-font-mono, ui-monospace, Consolas, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 999px;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--pt-accent, #6366f1) 16%, transparent);
+  color: var(--pt-accent, #6366f1);
+}
+.pt-settings-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.pt-settings-panel[hidden] {
+  display: none !important;
+}
+.pt-settings-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.pt-settings-tip {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--pt-accent, #6366f1) 7%, var(--pt-surface, #1b1e25));
+  border: 1px solid color-mix(in srgb, var(--pt-accent, #6366f1) 20%, var(--pt-border, rgba(255,255,255,0.08)));
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--pt-muted, #9ca3af);
+}
+.pt-settings-tip strong {
+  color: var(--pt-fg, #f3f4f6);
+  font-weight: 600;
+}
+.pt-settings-details {
+  border-top: 1px solid color-mix(in srgb, var(--pt-border, rgba(255,255,255,0.08)) 70%, transparent);
+  padding: 9px 0 2px;
+}
+.pt-settings-details > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--pt-muted, #9ca3af);
+  user-select: none;
+}
+.pt-settings-details > summary::-webkit-details-marker { display: none; }
+.pt-settings-details > summary:hover { color: var(--pt-fg, #f3f4f6); }
+.pt-settings-details > summary::after {
+  content: "展开";
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--pt-border, rgba(255,255,255,0.1));
+  background: var(--pt-surface, #1b1e25);
+  color: var(--pt-muted, #9ca3af);
+  flex: none;
+}
+.pt-settings-details[open] > summary::after { content: "收起"; }
+.pt-settings-details-body {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--pt-surface, #1b1e25) 75%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pt-border, rgba(255,255,255,0.08)) 85%, transparent);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--pt-muted, #9ca3af);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .settings-group-title {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--pt-muted, #9ca3af);
-  margin: 2px 0 -6px 2px;
+  margin: 2px 0 -8px 2px;
 }
 .setting-row {
   display: flex;
@@ -1257,6 +1435,7 @@ const PT_SHARED_CSS = `
   padding: 11px 0;
   border-bottom: 1px solid color-mix(in srgb, var(--pt-border, rgba(255,255,255,0.08)) 70%, transparent);
 }
+.setting-row[hidden] { display: none !important; }
 .setting-row:first-child { padding-top: 2px; }
 .setting-row:last-child { border-bottom: none; padding-bottom: 2px; }
 .setting-label {
@@ -1266,11 +1445,13 @@ const PT_SHARED_CSS = `
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 .setting-desc {
   font-size: 11px;
   color: var(--pt-muted, #9ca3af);
   margin-top: 2px;
+  line-height: 1.45;
 }
 .pt-switch {
   position: relative;
@@ -5125,6 +5306,42 @@ function fmtUpdateBytes(bytes) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const PT_SETTINGS_SECTIONS = [
+  { id: 'general', label: '常规' },
+  { id: 'alerts', label: '通知与隐私' },
+  { id: 'sync', label: '多机互联' },
+  { id: 'system', label: '连接与关于' }
+];
+const PT_SETTINGS_SECTION_SET = new Set(PT_SETTINGS_SECTIONS.map(s => s.id));
+
+function normalizeSettingsSection(raw) {
+  const s = String(raw || '').trim();
+  return PT_SETTINGS_SECTION_SET.has(s) ? s : 'general';
+}
+
+function isSettingsDetailOpen(openDetails, key) {
+  if (!openDetails || !key) return false;
+  if (typeof openDetails.has === 'function') return openDetails.has(key);
+  if (Array.isArray(openDetails)) return openDetails.includes(key);
+  return Boolean(openDetails[key]);
+}
+
+function syncSettingsTabsDom(rootEl, nextSection) {
+  if (!rootEl) return normalizeSettingsSection(nextSection);
+  const sec = normalizeSettingsSection(nextSection);
+  for (const btn of rootEl.querySelectorAll('[data-pt-settings-tab]')) {
+    const on = btn.getAttribute('data-pt-settings-tab') === sec;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+  for (const panel of rootEl.querySelectorAll('[data-pt-settings-panel]')) {
+    const on = panel.getAttribute('data-pt-settings-panel') === sec;
+    panel.classList.toggle('active', on);
+    panel.hidden = !on;
+  }
+  return sec;
+}
+
 function renderEmbeddedAppUpdateCardHtml(statusData = null, fallbackSettings = null, version = '0.1.0') {
   const cfg = fallbackSettings || statusData?.settings || {};
   const updCfg = cfg.appUpdates || {};
@@ -5142,7 +5359,7 @@ function renderEmbeddedAppUpdateCardHtml(statusData = null, fallbackSettings = n
     ? Number(updCfg.checkIntervalMinutes)
     : ([30, 60, 360, 1440].includes(Number(upd?.checkIntervalMinutes)) ? Number(upd.checkIntervalMinutes) : 60);
 
-  let subText = '自动从 GitHub Releases 检查更新，点击即可完成校验与重启升级';
+  let subText = '从 GitHub Releases 检查更新并自动校验升级';
   if (checking) {
     subText = '正在检查 GitHub Releases 最新版本...';
   } else if (upd?.status === 'downloading') {
@@ -5150,11 +5367,11 @@ function renderEmbeddedAppUpdateCardHtml(statusData = null, fallbackSettings = n
   } else if (upd?.status === 'verifying') {
     subText = '下载完成，正在校验 SHA-256 哈希...';
   } else if (upd?.status === 'ready') {
-    subText = '更新包已就绪，托盘程序正在接管替换并重启...';
+    subText = '更新包已就绪，正在自动替换并重启...';
   } else if (upd?.status === 'error' && upd?.lastError) {
     subText = `更新状态异常：${upd.lastError}`;
   } else if (hasNew) {
-    subText = `发现新版本 v${upd.latestVersion}${sizeHint ? `（${upd.packageKind === 'full' ? '完整包 ' : '轻量更新 '}${sizeHint}）` : ''}${upd.canAutoUpdate ? ' · 点击「立即更新」自动升级并重启' : ` · ${upd.cannotUpdateReason || '请前往 GitHub 下载'}`}`;
+    subText = `发现新版本 v${upd.latestVersion}${sizeHint ? `（${upd.packageKind === 'full' ? '完整包 ' : '轻量更新 '}${sizeHint}）` : ''}${upd.canAutoUpdate ? ' · 点击「立即更新」自动升级' : ` · ${upd.cannotUpdateReason || '请前往 GitHub 下载'}`}`;
   } else if (upd?.checkedAtMs) {
     const t = new Date(upd.checkedAtMs);
     const hh = String(t.getHours()).padStart(2, '0');
@@ -5162,8 +5379,8 @@ function renderEmbeddedAppUpdateCardHtml(statusData = null, fallbackSettings = n
     subText = `已是最新版本（上次检查 ${hh}:${mm}）`;
   } else if (upd) {
     subText = upd.canAutoUpdate
-      ? '已启用自动更新，点击「检查更新」可立即检测最新版本'
-      : (upd.cannotUpdateReason || '点击「检查更新」检测 GitHub Releases 最新版本');
+      ? '已启用自动检查，点击「检查更新」立即检测'
+      : (upd.cannotUpdateReason || '点击「检查更新」检测最新版本');
   }
 
   const progWidth = upd?.status === 'verifying' ? 98 : upd?.status === 'ready' ? 100 : pct;
@@ -5192,18 +5409,18 @@ function renderEmbeddedAppUpdateCardHtml(statusData = null, fallbackSettings = n
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-label">启动及后台自动检查更新</div>
-            <div class="setting-desc">按设定频率检查 GitHub Releases；打开看板或设置页超过 5 分钟也会自动静默复查</div>
+            <div class="setting-label">自动检查更新</div>
+            <div class="setting-desc">按设定频率后台检查 GitHub Releases</div>
           </div>
           <label class="pt-switch">
             <input type="checkbox" data-app-update-setting="autoCheck" ${autoCheck ? 'checked' : ''} />
             <span class="pt-switch-track"></span>
           </label>
         </div>
-        <div class="setting-row">
+        <div class="setting-row"${autoCheck ? '' : ' hidden'}>
           <div>
             <div class="setting-label">后台检查频率</div>
-            <div class="setting-desc">参考 Magpie，修改后立即生效（无需重启 T3Tools）</div>
+            <div class="setting-desc">修改后立即生效，无需重启</div>
           </div>
           <select class="pt-select" aria-label="后台检查频率" data-app-update-setting="checkIntervalMinutes" style="max-width:220px;"${autoCheck ? '' : ' disabled'}>
             <option value="30"${intervalMins === 30 ? ' selected' : ''}>每 30 分钟</option>
@@ -5262,7 +5479,7 @@ function renderOverlayAppUpdateBannerHtml(upd, dismissedVer = '') {
           </div>`;
 }
 
-function renderPrivacyGuardCardHtml(statusData = null, fallbackSettings = null, { embedded = false } = {}) {
+function renderPrivacyGuardCardHtml(statusData = null, fallbackSettings = null, { embedded = false, openDetails = null } = {}) {
   const cfg = statusData?.settings?.privacyGuard || fallbackSettings?.privacyGuard || {};
   const st = statusData?.privacyGuard || {};
   const blockTelemetry = Boolean(cfg.blockTelemetryAndTracing);
@@ -5293,24 +5510,24 @@ function renderPrivacyGuardCardHtml(statusData = null, fallbackSettings = null, 
   })();
 
   const telemetryStatusLine = (() => {
-    if (applying) return '正在后台写入并校验 T3CODE_TELEMETRY_ENABLED 用户级环境变量，期间不影响 T3 Code 与看板响应...';
+    if (applying) return '正在写入并校验隐私环境变量，不影响当前使用...';
     if (lastError) return `异常：${lastError}`;
     if (!blockTelemetry) {
       const hits = Number(st.recentTelemetryHits) || 0;
       return hits > 0
-        ? `默认关闭。近期日志样本检测到 ${hits} 次发往 ingest.t3.codes 的埋点请求；开启后仅写入 T3 专属环境变量 T3CODE_TELEMETRY_ENABLED=false（不改动全局 DO_NOT_TRACK，关闭或卸载自动还原）并启用窄范围 Fetch 拦截。`
-        : '默认关闭。开启后将设置 T3 专属环境变量 T3CODE_TELEMETRY_ENABLED=false 并通过窄范围 Fetch 拦截 PostHog（ingest.t3.codes）与 Axiom（axiom.co），不订阅 WebSocket 会话流，不影响 T3 Connect。';
+        ? `默认关闭。近期检测到 ${hits} 次埋点上报；开启后拦截 PostHog / Axiom，不影响 T3 Connect。`
+        : '默认关闭。开启后拦截 PostHog / Axiom 埋点，不影响 T3 Connect 远程访问。';
     }
     if (restartRequired) {
-      return '用户级环境变量已写入并校验，窄范围前端拦截已就绪；需重启一次 T3 Code 使后端进程继承新环境。';
+      return '规则已写入且前端拦截就绪，需重启一次 T3 Code 使后端生效。';
     }
     const sinceHits = Number(st.telemetryHitsSinceApply) || 0;
     const cdpNote = cdpBlockedActive
-      ? '环境变量与前端窄范围 Fetch 拦截已生效'
-      : (cdpConnected ? '环境变量已生效（前端拦截等待就绪）' : '环境变量已生效');
+      ? '环境变量与前端拦截已生效'
+      : (cdpConnected ? '环境变量已生效（前端拦截待就绪）' : '环境变量已生效');
     return sinceHits === 0
-      ? `${cdpNote} · 生效后近期日志样本未检测到埋点上报（T3 Connect 隧道与远程访问不受影响）`
-      : `${cdpNote} · 生效后近期日志样本仍检测到 ${sinceHits} 次上报记录，建议重启一次 T3 Code`;
+      ? `${cdpNote} · 近期未检测到埋点上报`
+      : `${cdpNote} · 仍检测到 ${sinceHits} 次上报，建议重启一次 T3 Code`;
   })();
 
   const activityState = st.publishAgentActivityState || 'unknown';
@@ -5318,25 +5535,27 @@ function renderPrivacyGuardCardHtml(statusData = null, fallbackSettings = null, 
     if (activityState === 'enabled') return '<span class="pt-badge pt-badge-warn">检测到已开启</span>';
     if (activityState === 'disabled') return '<span class="pt-badge pt-badge-ok">已关闭</span>';
     return st.t3ConnectTunnelDetected
-      ? '<span class="pt-badge pt-badge-muted">检测到历史中继日志</span>'
+      ? '<span class="pt-badge pt-badge-muted">有历史中继日志</span>'
       : '<span class="pt-badge pt-badge-muted">未检测到推送</span>';
   })();
 
   const activityDesc = activityState === 'enabled'
-    ? '近期日志样本显示 T3 Connect 正在向 relay.t3.codes 推送本地项目名与对话标题（用于手机通知/灵动岛）。如不需要手机推送，请在 T3 Code「Settings → Connections」关闭「Publish agent activity」——关闭后远程连接与隧道依然完全正常。'
-    : 'T3 Connect 远程访问必需通道（clerk.t3.codes / relay.t3.codes / Cloudflare Tunnel）始终放行。如不希望向手机端推送项目名与对话标题，可在 T3 Code「Settings → Connections」关闭「Publish agent activity」（T3Tools 不修改 T3 Code 内部密钥库）。';
+    ? '检测到正在向手机端推送项目名与会话标题，可在 T3 Code「Settings → Connections」关闭 Publish agent activity。'
+    : '远程访问通道始终放行；如不需要手机通知推送标题，可在 T3 Code 连接设置中关闭 Publish agent activity。';
+
+  const techOpen = isSettingsDetailOpen(openDetails, 'privacy-tech');
 
   return `
     <div class="settings-group-title">T3 Code 隐私与外连防护</div>
     <div class="pt-card" data-pt-privacy-guard-card="1">
       <div class="setting-row" style="align-items:flex-start;">
         <div style="min-width:0;flex:1;">
-          <div class="setting-label">屏蔽非必要遥测与追踪（保留 T3 Connect） ${mainBadge}</div>
+          <div class="setting-label">屏蔽非必要遥测与追踪 ${mainBadge}</div>
           <div class="setting-desc">${esc(telemetryStatusLine)}</div>
           ${restartRequired ? `
             <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <button type="button" class="pt-btn pt-btn-accent" data-pt-action="relaunch-t3-privacy">重启 T3 Code 使配置生效</button>
-              <span class="pt-muted" style="font-size:11px;">将优雅重启 T3 Code 窗口与本地服务并重新吸附，自动带入隐私环境变量</span>
+              <span class="pt-muted" style="font-size:11px;">优雅重启并自动重新吸附</span>
             </div>
           ` : ''}
         </div>
@@ -5348,7 +5567,7 @@ function renderPrivacyGuardCardHtml(statusData = null, fallbackSettings = null, 
       <div class="setting-row">
         <div style="min-width:0;flex:1;">
           <div class="setting-label">屏蔽 Google Favicon 代理 ${faviconBadge}</div>
-          <div class="setting-desc">通过窄范围 CDP Fetch 仅拦截 google.com/s2/favicons 请求（不订阅 WebSocket 与会话流量，自动回退为默认图标，无需重启）</div>
+          <div class="setting-desc">仅拦截 google.com/s2/favicons，自动回退默认图标，无需重启</div>
         </div>
         <label class="pt-switch">
           <input type="checkbox" data-privacy-setting="blockGoogleFavicons" ${blockFavicons ? 'checked' : ''} />
@@ -5362,11 +5581,18 @@ function renderPrivacyGuardCardHtml(statusData = null, fallbackSettings = null, 
         </div>
         ${embedded ? '<button type="button" class="pt-btn" data-pt-action="open-connections-settings">前往连接设置</button>' : ''}
       </div>
+      <details class="pt-settings-details" data-pt-details-key="privacy-tech"${techOpen ? ' open' : ''}>
+        <summary>工作原理与放行范围</summary>
+        <div class="pt-settings-details-body">
+          <div><strong>遥测拦截：</strong>仅写入 T3 专属用户环境变量 <span class="pt-mono">T3CODE_TELEMETRY_ENABLED=false</span>（不改动全局 <span class="pt-mono">DO_NOT_TRACK</span>，关闭或卸载自动还原），并通过窄范围 CDP Fetch 拦截 <span class="pt-mono">ingest.t3.codes</span>（PostHog）与 <span class="pt-mono">axiom.co</span>，不订阅 WebSocket 会话流。</div>
+          <div><strong>始终放行：</strong>T3 Connect 远程访问必需通道（<span class="pt-mono">clerk.t3.codes</span> / <span class="pt-mono">relay.t3.codes</span> / Cloudflare Tunnel）不受影响，且 T3Tools 不修改 T3 Code 内部密钥库。</div>
+        </div>
+      </details>
     </div>
   `;
 }
 
-function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, bridgeUi = null, { embedded = false } = {}) {
+function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, bridgeUi = null, { embedded = false, openDetails = null } = {}) {
   const cfg = statusData?.settings?.remoteBridge || fallbackSettings?.remoteBridge || {};
   const srv = cfg.server || {};
   const peers = Array.isArray(cfg.peers) ? cfg.peers : [];
@@ -5391,6 +5617,7 @@ function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, 
   const allowLoopback = Boolean(bridgeUi?.allowLoopbackTunnel);
   const peerTestStatus = bridgeUi?.peerTestStatus || {};
   const serverDirty = Boolean(bridgeUi?.serverDirty);
+  const loopbackOpen = allowLoopback || isSettingsDetailOpen(openDetails, 'bridge-advanced');
 
   const serverBadge = (() => {
     if (!enabled || state === 'disabled') return '<span class="pt-badge pt-badge-muted">未开启</span>';
@@ -5402,21 +5629,21 @@ function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, 
   })();
 
   const serverStatusLine = (() => {
-    if (!enabled) return '默认关闭，对单机和未安装 Tailscale 的用户零影响。开启后供另一台电脑在 T3 Code Connect 中实时查看本机 TPS、上下文、步骤与额度（双向互配即可互通）。';
+    if (!enabled) return '默认关闭。开启后供另一台电脑实时查看本机速度、上下文、步骤与额度。';
     if (state === 'listening') {
       const shownHost = boundHost.includes(':') ? `[${boundHost}]` : boundHost;
       const shownUrl = advertiseUrl || (shownHost ? `http://${shownHost}:${port}` : '');
-      const fpText = fingerprint ? ` · 令牌指纹 ${fingerprint}` : '';
-      return `已就绪 · 监听 ${shownHost || '0.0.0.0'}:${port}${shownUrl ? ` · 对端地址 ${shownUrl}` : ''}${fpText}`;
+      const fpText = fingerprint ? ` · 指纹 ${fingerprint}` : '';
+      return `已就绪 · 监听 ${shownHost || '0.0.0.0'}:${port}${shownUrl ? ` · ${shownUrl}` : ''}${fpText}`;
     }
     if (state === 'waiting_interface') {
       return bindMode === 'tailscale'
-        ? '正在等待 Tailscale 网卡就绪（已启动自动重连），或可下方点选候选地址 / 切换绑定方式'
-        : '正在等待所选网卡地址就绪（已启动自动重连）';
+        ? '等待 Tailscale 网卡就绪（自动重连中），也可点选下方候选地址'
+        : '等待所选网卡就绪（自动重连中）';
     }
-    if (state === 'ambiguous_interface') return '检测到多个候选网卡地址，请在下方点选要监听的地址或手动指定';
-    if (state === 'port_in_use') return `端口 ${port} 已被占用（或与本地服务端口冲突），请修改监听端口后保存`;
-    return st.message || '共享监听暂不可用，请检查配置或本机环境标识';
+    if (state === 'ambiguous_interface') return '检测到多个网卡地址，请在下方点选或手动指定';
+    if (state === 'port_in_use') return `端口 ${port} 已被占用，请修改端口后保存`;
+    return st.message || '共享监听暂不可用，请检查配置';
   })();
 
   const needsAdvertiseUrl = bindMode === 'all' && !advertiseUrl.trim();
@@ -5489,7 +5716,7 @@ function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, 
         `;
       }).join('')}
     </div>
-  ` : '<div class="pt-muted" style="font-size:11.5px;margin-top:6px;">尚未配对远端电脑。在另一台电脑开启「共享本机实时状态」后，复制其配对码粘贴到上方即可。</div>';
+  ` : '<div class="pt-muted" style="font-size:11.5px;margin-top:4px;">尚未配对远端电脑，在对方开启共享并复制配对码添加即可。</div>';
 
   return `
     <div class="settings-group-title" id="settings-remote-bridge-anchor">Connect 跨机实时桥接</div>
@@ -5498,8 +5725,8 @@ function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, 
         <div>
           <div class="setting-label">共享本机实时状态（只读） ${serverBadge}</div>
           <div class="setting-desc">${esc(serverStatusLine)}</div>
-          ${localEnvId ? `<div class="pt-muted pt-mono" style="font-size:10.5px;margin-top:3px;">本机环境：${esc(localEnvId)}</div>` : ''}
-          ${showPlaintextWarn ? '<div class="pt-text-warning" style="font-size:11px;margin-top:4px;">提示：普通局域网 HTTP 会明文传输令牌，建议优先选择 Tailscale 专网或通过 HTTPS 反向代理暴露。</div>' : ''}
+          ${enabled && localEnvId ? `<div class="pt-muted pt-mono" style="font-size:10.5px;margin-top:3px;">本机环境：${esc(localEnvId)}</div>` : ''}
+          ${showPlaintextWarn ? '<div class="pt-text-warning" style="font-size:11px;margin-top:4px;">提示：局域网 HTTP 会明文传输令牌，建议优先使用 Tailscale 或 HTTPS 反向代理。</div>' : ''}
         </div>
         <label class="pt-switch">
           <input type="checkbox" data-bridge-server="enabled" ${enabled ? 'checked' : ''} />
@@ -5512,7 +5739,7 @@ function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, 
           <div style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <div>
               <div class="setting-label">监听方式与地址</div>
-              <div class="setting-desc">默认仅绑定 Tailscale 专网单地址；若使用反向代理/隧道，可填写“对端可达地址”</div>
+              <div class="setting-desc">默认仅绑定 Tailscale 专网；使用反代/隧道时可填写对端可达地址</div>
             </div>
             <select class="pt-select" aria-label="监听方式" data-bridge-server="bindMode" style="max-width:240px;">
               <option value="tailscale"${bindMode === 'tailscale' ? ' selected' : ''}>Tailscale 专网（推荐）</option>
@@ -5558,7 +5785,7 @@ function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, 
         <div style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <div>
             <div class="setting-label">已配对的远端电脑（${peers.length} 台）</div>
-            <div class="setting-desc">${embedded ? '为避免凭据暴露给宿主页面 DOM，嵌入窗口通过隔离安全弹窗导入配对码（也可在独立 T3Tools 窗口操作）；双向互加即可双向实时查看' : '粘贴另一台电脑的配对码（仅本地离线预览，点击“测试”或“添加”后才会联网校验）；双向互加即可双向实时查看'}</div>
+            <div class="setting-desc">${embedded ? '通过隔离安全弹窗导入配对码（避免凭据暴露给宿主页面），双向互加即可互通' : '粘贴另一台电脑的配对码并校验，双向互加即可互通'}</div>
           </div>
         </div>
         ${embedded ? `
@@ -5575,12 +5802,18 @@ function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, 
           </div>
           <div data-bridge-preview-slot="1" style="width:100%;">${previewHtml}</div>
         `}
-        <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;cursor:pointer;" class="pt-muted">
-          <input type="checkbox" data-bridge-loopback="1" ${allowLoopback ? 'checked' : ''} />
-          <span>允许本地回环隧道地址（仅用于 SSH 端口转发场景）</span>
-        </label>
         <div style="width:100%;">${peersHtml}</div>
       </div>
+
+      <details class="pt-settings-details" data-pt-details-key="bridge-advanced"${loopbackOpen ? ' open' : ''}>
+        <summary>高级选项：SSH 本地回环隧道${allowLoopback ? '（已开启）' : ''}</summary>
+        <div class="pt-settings-details-body">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer;color:var(--pt-fg,#f3f4f6);">
+            <input type="checkbox" data-bridge-loopback="1" ${allowLoopback ? 'checked' : ''} />
+            <span>允许本地回环隧道地址（仅用于 SSH 端口转发场景）</span>
+          </label>
+        </div>
+      </details>
     </div>
   `;
 }
@@ -5600,7 +5833,7 @@ function renderMultiMachineSyncCardHtml(statusData = null, fallbackSettings = nu
 
   const stateBadge = (() => {
     if (!enabled) return '<span class="pt-badge pt-badge-muted">未开启</span>';
-    if (!syncDir.trim() || st.state === 'unconfigured') return '<span class="pt-badge pt-badge-warn">待填写同步目录</span>';
+    if (!syncDir.trim() || st.state === 'unconfigured') return '<span class="pt-badge pt-badge-warn">待填写目录</span>';
     if (st.state === 'error') return '<span class="pt-badge pt-badge-danger">同步失败</span>';
     if (st.state === 'partial') return '<span class="pt-badge pt-badge-warn">部分同步</span>';
     if (st.state === 'ok') return '<span class="pt-badge pt-badge-ok">已同步</span>';
@@ -5608,11 +5841,11 @@ function renderMultiMachineSyncCardHtml(statusData = null, fallbackSettings = nu
   })();
 
   const statusLine = (() => {
-    if (!enabled) return '默认关闭，单机使用零影响。开启后可将多台电脑的 Token 消耗自动汇总到一起，不改动 Codex 或反重力任何配置与文件位置。';
-    if (!syncDir.trim()) return '请填写多台电脑共用的同步文件夹路径（支持 OneDrive、Dropbox、iCloud、Syncthing 或 NAS 共享盘）。';
+    if (!enabled) return '默认关闭。通过共享目录汇总多台电脑的历史 Token 与费用，不改动原生配置。';
+    if (!syncDir.trim()) return '请填写多台电脑共用的同步目录（支持 OneDrive、Dropbox、iCloud、Syncthing 或 NAS）。';
     if (st.lastError) return `异常：${st.lastError}`;
     const lastText = st.lastSyncAtMs ? `上次同步 ${fmtTime(st.lastSyncAtMs)}` : '等待首次同步';
-    return `${lastText} · 本机（${st.machineLabel || defaultLabel}）已导出 ${st.lastExportedRequests || 0} 条 · 已汇总 ${peers.length} 台远端电脑（${st.remoteRequestsCount || 0} 条请求）`;
+    return `${lastText} · 本机导出 ${st.lastExportedRequests || 0} 条 · 远端 ${peers.length} 台（${st.remoteRequestsCount || 0} 条）`;
   })();
 
   const suggestHtml = suggested.length ? `
@@ -5634,25 +5867,21 @@ function renderMultiMachineSyncCardHtml(statusData = null, fallbackSettings = nu
     </div>
   ` : '';
 
-  return `
-    <div class="settings-group-title">多机数据同步</div>
-    <div class="pt-card" data-pt-multi-sync-card="1">
-      <div class="setting-row">
-        <div>
-          <div class="setting-label">开启多机目录同步 ${stateBadge}</div>
-          <div class="setting-desc">${esc(statusLine)}</div>
-        </div>
-        <label class="pt-switch">
-          <input type="checkbox" data-sync-setting="enabled" ${enabled ? 'checked' : ''} />
-          <span class="pt-switch-track"></span>
-        </label>
+  const collapsedPeersRow = (!enabled && peers.length > 0) ? `
+    <div class="setting-row">
+      <div>
+        <div class="setting-label">已保留的远端缓存（${peers.length} 台）</div>
+        <div class="setting-desc">可清空已导入的远端统计缓存，不影响本机数据</div>
       </div>
+      <button type="button" class="pt-btn pt-btn-danger" data-pt-action="clear-remote-sync">清除远端缓存</button>
+    </div>
+  ` : '';
+
+  const expandedRows = enabled ? `
       <div class="setting-row" style="align-items:flex-start;flex-direction:column;gap:6px;">
-        <div style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <div>
-            <div class="setting-label">共享同步文件夹</div>
-            <div class="setting-desc">支持 OneDrive / Dropbox / iCloud / Syncthing / NAS 任意同步目录（每台电脑仅写各自子目录，绝不锁库）</div>
-          </div>
+        <div>
+          <div class="setting-label">共享同步文件夹</div>
+          <div class="setting-desc">支持 OneDrive / Dropbox / iCloud / Syncthing / NAS（各机写独立子目录）</div>
         </div>
         <div style="width:100%;display:flex;align-items:center;gap:8px;">
           <input type="text" class="pt-input pt-mono" style="flex:1;min-width:180px;" placeholder="例如 C:\\Users\\You\\OneDrive\\T3ToolsSync 或 Syncthing/NAS 路径" value="${esc(syncDir)}" data-sync-setting="syncDir" />
@@ -5663,16 +5892,14 @@ function renderMultiMachineSyncCardHtml(statusData = null, fallbackSettings = nu
       <div class="setting-row">
         <div>
           <div class="setting-label">本机显示名称</div>
-          <div class="setting-desc">留空自动使用系统名（当前默认：${esc(defaultLabel)}）</div>
+          <div class="setting-desc">留空默认使用系统名（${esc(defaultLabel)}）</div>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;">
-          <input type="text" class="pt-input" style="width:190px;" maxlength="64" placeholder="${esc(defaultLabel)}" value="${esc(machineLabel)}" data-sync-setting="machineLabel" />
-        </div>
+        <input type="text" class="pt-input" style="width:190px;" maxlength="64" placeholder="${esc(defaultLabel)}" value="${esc(machineLabel)}" data-sync-setting="machineLabel" />
       </div>
       <div class="setting-row">
         <div>
           <div class="setting-label">左下角用量统计范围</div>
-          <div class="setting-desc">控制 T3 Code 侧边栏左下角统计全部电脑合计，或仅统计本机</div>
+          <div class="setting-desc">控制侧边栏左下角统计全部电脑合计，或仅统计本机</div>
         </div>
         <select class="pt-select" aria-label="左下角用量统计范围" data-sync-setting="sidebarScope" style="max-width:220px;">
           <option value="all"${sidebarScope === 'all' ? ' selected' : ''}>全部电脑合计（默认）</option>
@@ -5681,8 +5908,8 @@ function renderMultiMachineSyncCardHtml(statusData = null, fallbackSettings = nu
       </div>
       <div class="setting-row">
         <div>
-          <div class="setting-label">隐私控制</div>
-          <div class="setting-desc">仅导出 Token、模型、费用等统计指标；可选择是否包含会话标题或错误原文</div>
+          <div class="setting-label">同步内容隐私</div>
+          <div class="setting-desc">默认仅同步 Token、模型与费用，可按需附加文本字段</div>
         </div>
         <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;">
           <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
@@ -5699,216 +5926,478 @@ function renderMultiMachineSyncCardHtml(statusData = null, fallbackSettings = nu
         <div style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
           <div>
             <div class="setting-label">同步操作</div>
-            <div class="setting-desc">开启后每 30 秒自动增量同步；也可手动立即同步或清空已导入的远端缓存</div>
+            <div class="setting-desc">每 30 秒自动增量同步，也可手动触发</div>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="pt-btn" data-pt-action="sync-multi-machine" ${!enabled || !syncDir.trim() ? 'disabled' : ''}>立即同步</button>
+            <button type="button" class="pt-btn" data-pt-action="sync-multi-machine" ${!syncDir.trim() ? 'disabled' : ''}>立即同步</button>
             ${peers.length > 0 ? '<button type="button" class="pt-btn pt-btn-danger" data-pt-action="clear-remote-sync">清除远端缓存</button>' : ''}
           </div>
         </div>
         ${peersHtml}
       </div>
+  ` : collapsedPeersRow;
+
+  return `
+    <div class="settings-group-title">多机数据同步</div>
+    <div class="pt-card" data-pt-multi-sync-card="1">
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">开启多机目录同步 ${stateBadge}</div>
+          <div class="setting-desc">${esc(statusLine)}</div>
+        </div>
+        <label class="pt-switch">
+          <input type="checkbox" data-sync-setting="enabled" ${enabled ? 'checked' : ''} />
+          <span class="pt-switch-track"></span>
+        </label>
+      </div>
+      ${expandedRows}
     </div>
   `;
 }
 
-function renderEmbeddedSettingsHtml(statusData = null, fallbackSettings = null, version = '0.1.0', remoteBridgeUi = null) {
-  const cfg = fallbackSettings || statusData?.settings || {};
-  const alertCfg = cfg.alertConfig || {};
-  const cdp = statusData?.cdp || {};
-  const daemonInfo = statusData
-    ? `${statusData.httpUrl || 'http://127.0.0.1:17373'} · PID ${statusData.pid || '-'}${cdp.connected ? ` · CDP :${cdp.devToolsPort}` : ''}`
-    : '已通过本地 CDP 桥接连接 T3Tools 服务';
-  const alertMode = alertCfg.mode || 'smart';
-  const burstThreshold = Number.isFinite(Number(alertCfg.burstThreshold)) ? Number(alertCfg.burstThreshold) : 2;
-  const burstWindowSec = Math.round((Number(alertCfg.burstWindowMs) || 300000) / 1000);
-  const cooldownSec = Math.round((Number(alertCfg.cooldownMs) || 120000) / 1000);
-
-  return `
-    <div class="settings-wrap">
-      <div class="settings-group-title">T3 Code 挂件与外观</div>
-      <div class="pt-card">
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">界面主题</div>
-            <div class="setting-desc">依附面板自动同步当前 T3 Code 深色 / 浅色主题</div>
-          </div>
-          <span class="pt-badge pt-badge-muted">跟随 T3 Code</span>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">显示输入框状态栏</div>
-            <div class="setting-desc">在对话底部显示实时速度、首字延迟、缓存命中与上下文占用</div>
-          </div>
-          <label class="pt-switch">
-            <input type="checkbox" data-pt-setting="showComposerBar" ${cfg.showComposerBar !== false ? 'checked' : ''} />
-            <span class="pt-switch-track"></span>
-          </label>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">显示运行进度与额度面板</div>
-            <div class="setting-desc">展示当前会话步骤进度与账号额度池</div>
-          </div>
-          <label class="pt-switch">
-            <input type="checkbox" data-pt-setting="showOverviewCard" ${cfg.showOverviewCard !== false ? 'checked' : ''} />
-            <span class="pt-switch-track"></span>
-          </label>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">右侧面板防遮挡策略</div>
-            <div class="setting-desc">T3 Code 打开右侧面板时自动合体停靠，或贴齐对话区边界避让</div>
-          </div>
-          <select class="pt-select" aria-label="右侧面板防遮挡策略" data-pt-setting="overviewMode" style="max-width:290px;">
-            <option value="adaptive"${(cfg.overviewMode || 'adaptive') === 'adaptive' ? ' selected' : ''}>自适应合并 + 自动避让（推荐）</option>
-            <option value="avoid"${cfg.overviewMode === 'avoid' ? ' selected' : ''}>仅自动避让浮窗</option>
-            <option value="fixed"${cfg.overviewMode === 'fixed' ? ' selected' : ''}>固定视口右上角</option>
-          </select>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">左下角用量统计时间</div>
-            <div class="setting-desc">选择侧边栏左下角展示的 tokens 与费用统计周期</div>
-          </div>
-          <select class="pt-select" aria-label="左下角用量统计时间" data-pt-setting="sidebarUsageRange" style="max-width:290px;">
-            <option value="today"${(cfg.sidebarUsageRange || 'today') === 'today' ? ' selected' : ''}>今日</option>
-            <option value="24h"${cfg.sidebarUsageRange === '24h' ? ' selected' : ''}>近 24 小时</option>
-            <option value="weeklyQuota"${cfg.sidebarUsageRange === 'weeklyQuota' ? ' selected' : ''}>本周限额周期</option>
-            <option value="week"${cfg.sidebarUsageRange === 'week' ? ' selected' : ''}>本周（自然周）</option>
-            <option value="7d"${cfg.sidebarUsageRange === '7d' ? ' selected' : ''}>近 7 天</option>
-            <option value="30d"${cfg.sidebarUsageRange === '30d' ? ' selected' : ''}>近 30 天</option>
-            <option value="all"${cfg.sidebarUsageRange === 'all' ? ' selected' : ''}>全部历史</option>
-          </select>
-        </div>
-      </div>
-
-      <div class="settings-group-title">异常通知</div>
-      <div class="pt-card">
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">开启异常告警</div>
-            <div class="setting-desc">后台增量检测新产生的模型或会话失败</div>
-          </div>
-          <label class="pt-switch">
-            <input type="checkbox" data-alert-setting="enabled" ${alertCfg.enabled !== false ? 'checked' : ''} />
-            <span class="pt-switch-track"></span>
-          </label>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">告警策略</div>
-            <div class="setting-desc">控制通知频率，避免偶发抖动刷屏</div>
-          </div>
-          <select class="pt-select" aria-label="告警模式" data-alert-setting="mode" style="max-width:320px;">
-            <option value="smart"${alertMode === 'smart' ? ' selected' : ''}>智能聚合（限流/权限/会话失败立即提醒）</option>
-            <option value="every"${alertMode === 'every' ? ' selected' : ''}>每次失败立即提醒</option>
-            <option value="quiet"${alertMode === 'quiet' ? ' selected' : ''}>安静模式（仅独立端计数，不弹通知）</option>
-          </select>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">聚合与冷却</div>
-            <div class="setting-desc">同模型在窗口内达阈值即提醒，冷却期内合并</div>
-          </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <label class="pt-muted" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;">次数 <input class="pt-input pt-mono" type="number" min="1" max="20" value="${esc(burstThreshold)}" data-alert-setting="burstThreshold" style="width:58px;" /></label>
-            <label class="pt-muted" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;">窗口(秒) <input class="pt-input pt-mono" type="number" min="60" max="1800" step="10" value="${esc(burstWindowSec)}" data-alert-setting="burstWindowMs" style="width:68px;" /></label>
-            <label class="pt-muted" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;">冷却(秒) <input class="pt-input pt-mono" type="number" min="15" max="1800" step="10" value="${esc(cooldownSec)}" data-alert-setting="cooldownMs" style="width:68px;" /></label>
-          </div>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">系统托盘弹窗通知</div>
-            <div class="setting-desc">最小化到托盘时弹出通知，点击打开「模型分析」</div>
-          </div>
-          <label class="pt-switch">
-            <input type="checkbox" data-alert-setting="desktopNotification" ${alertCfg.desktopNotification !== false ? 'checked' : ''} />
-            <span class="pt-switch-track"></span>
-          </label>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">测试通知</div>
-            <div class="setting-desc">发送一条测试通知以验证托盘弹窗</div>
-          </div>
-          <button type="button" class="pt-btn" data-pt-action="test-alert">发送测试</button>
-        </div>
-      </div>
-
-      ${renderPrivacyGuardCardHtml(statusData, fallbackSettings, { embedded: true })}
-
-      ${renderRemoteBridgeCardHtml(statusData, fallbackSettings, remoteBridgeUi, { embedded: true })}
-
-      ${renderMultiMachineSyncCardHtml(statusData, fallbackSettings)}
-
-      ${renderEmbeddedAppUpdateCardHtml(statusData, fallbackSettings, version)}
-
+function renderRuntimeUpdatesCardHtml(statusData = null, { embedded = false } = {}) {
+  const ru = statusData?.runtimeUpdates;
+  const items = Array.isArray(ru?.items) ? ru.items : [];
+  if (!items.length) {
+    return `
       <div class="settings-group-title">运行环境版本与更新</div>
-      <div class="pt-card">
-        ${(() => {
-          const ru = statusData?.runtimeUpdates;
-          const items = Array.isArray(ru?.items) ? ru.items : [];
-          if (!items.length) {
-            return `
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">暂未检测到已启用的运行环境</div>
-                  <div class="setting-desc">Codex 直接读取 T3 Code 缓存，Antigravity 自动比对官方版本清单</div>
-                </div>
-                <button type="button" class="pt-btn" data-pt-action="check-runtime-updates">检查更新</button>
-              </div>
-            `;
-          }
-          const rows = items.map(it => {
-            const sourceText = it.source === 't3-cache'
-              ? '来源：T3 Code 缓存'
-              : it.source === 'antigravity-manifest'
-                ? '来源：官方清单'
-                : '来源：本地已安装版本';
-            const badgeHtml = it.hasUpdate && it.latestVersion
-              ? `<span class="pt-badge pt-badge-warn pt-mono">可更新至 ${esc(it.latestVersion)}</span>`
-              : it.status === 'current'
-                ? '<span class="pt-badge pt-badge-ok">最新</span>'
-                : '<span class="pt-badge pt-badge-muted">未检查</span>';
-            return `
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">${esc(it.displayName)} <span class="pt-mono pt-muted" style="font-size:11px;font-weight:400;">${esc(it.currentVersion || '未知版本')}</span></div>
-                  <div class="setting-desc">${esc(sourceText)}</div>
-                </div>
-                ${badgeHtml}
-              </div>
-            `;
-          }).join('');
-          return `
-            ${rows}
-            <div class="setting-row">
-              <div>
-                <div class="setting-label">更新操作</div>
-                <div class="setting-desc">前往 T3 Code「运行环境」执行安全升级，避免与运行中会话冲突</div>
-              </div>
-              <div style="display:flex;align-items:center;gap:6px;">
-                <button type="button" class="pt-btn" data-pt-action="check-runtime-updates">检查更新</button>
-                <button type="button" class="pt-btn" data-pt-action="open-provider-settings">前往运行环境</button>
-              </div>
-            </div>
-          `;
-        })()}
-      </div>
-
-      <div class="settings-group-title">服务信息</div>
-      <div class="pt-card">
+      <div class="pt-card" data-pt-runtime-updates-card="1">
         <div class="setting-row">
           <div>
-            <div class="setting-label">本地服务</div>
-            <div class="setting-desc pt-mono">${esc(daemonInfo)}</div>
+            <div class="setting-label">暂未检测到已启用的运行环境</div>
+            <div class="setting-desc">Codex 读取 T3 Code 缓存，Antigravity 比对官方版本清单</div>
           </div>
-          <span class="pt-badge pt-badge-ok">已吸附</span>
+          <button type="button" class="pt-btn" data-pt-action="check-runtime-updates">检查更新</button>
+        </div>
+      </div>
+    `;
+  }
+  const rows = items.map(it => {
+    const sourceText = it.source === 't3-cache'
+      ? '来源：T3 Code 缓存'
+      : it.source === 'antigravity-manifest'
+        ? '来源：官方清单'
+        : '来源：本地安装';
+    const badgeHtml = it.hasUpdate && it.latestVersion
+      ? `<span class="pt-badge pt-badge-warn pt-mono">可更新至 ${esc(it.latestVersion)}</span>`
+      : it.status === 'current'
+        ? '<span class="pt-badge pt-badge-ok">最新</span>'
+        : '<span class="pt-badge pt-badge-muted">未检查</span>';
+    return `
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">${esc(it.displayName)} <span class="pt-mono pt-muted" style="font-size:11px;font-weight:400;">${esc(it.currentVersion || '未知版本')}</span></div>
+          <div class="setting-desc">${esc(sourceText)}</div>
+        </div>
+        ${badgeHtml}
+      </div>
+    `;
+  }).join('');
+  return `
+    <div class="settings-group-title">运行环境版本与更新</div>
+    <div class="pt-card" data-pt-runtime-updates-card="1">
+      ${rows}
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">更新操作</div>
+          <div class="setting-desc">${embedded ? '前往 T3 Code「运行环境」执行安全升级' : '点击立即核查运行环境最新版本'}</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="pt-btn" data-pt-action="check-runtime-updates">检查更新</button>
+          ${embedded ? '<button type="button" class="pt-btn" data-pt-action="open-provider-settings">前往运行环境</button>' : ''}
         </div>
       </div>
     </div>
   `;
+}
+
+function renderStandaloneAttachCardHtml(statusData = null, cfg = {}, hostState = null, openDetails = null) {
+  const cdp = statusData?.cdp || {};
+  const t3App = statusData?.t3App || {};
+  const autoAttach = cfg.autoAttachT3 !== false && cdp.enabled !== false;
+  const autoPatch = cfg.autoPatchLauncher !== false;
+  const t3Running = Boolean(hostState?.t3UiRunning || t3App.running);
+  let pillState = 'waiting';
+  let heading = '等待 T3 Code 启动';
+  let sub = cdp.message || '检测到 T3 Code 后将自动吸附';
+  let primaryBtnHtml = '<button type="button" class="pt-btn pt-btn-accent" id="pt-t3-primary-btn" data-pt-action="t3-primary" data-mode="launch">启动 T3 Code</button>';
+
+  if (!autoAttach) {
+    pillState = 'paused';
+    heading = '自动吸附已暂停';
+    sub = '独立窗口可正常查看；开启后自动挂载 T3 Code';
+    primaryBtnHtml = '<button type="button" class="pt-btn pt-btn-accent" id="pt-t3-primary-btn" data-pt-action="t3-primary" data-mode="enable-attach">开启自动吸附</button>';
+  } else if (cdp.connected) {
+    const n = Math.max(1, Number(cdp.attachedTargets || 1));
+    pillState = 'attached';
+    heading = `已吸附 T3 Code（${n} 个窗口）`;
+    sub = `调试端口 :${cdp.devToolsPort || '-'} · 状态栏与悬浮卡运行中`;
+    primaryBtnHtml = '<button type="button" class="pt-btn" id="pt-t3-primary-btn" data-pt-action="t3-primary" data-mode="focus">打开 T3 Code</button>';
+  } else if (t3Running) {
+    pillState = 'needs-restart';
+    heading = 'T3 Code 未开启调试端口';
+    sub = '点击重启 T3 Code 并自动吸附（会话不会丢失）';
+    primaryBtnHtml = '<button type="button" class="pt-btn pt-btn-warn" id="pt-t3-primary-btn" data-pt-action="t3-primary" data-mode="relaunch">重启并吸附</button>';
+  }
+
+  const dotColor = pillState === 'attached'
+    ? 'var(--pt-success, #22c55e)'
+    : pillState === 'needs-restart'
+      ? 'var(--pt-warning, #f59e0b)'
+      : pillState === 'waiting'
+        ? 'var(--pt-accent, #6366f1)'
+        : 'var(--pt-muted, #9ca3af)';
+  const customExe = String(cfg.t3ExecutablePath || t3App.customExecutablePath || '').trim();
+  const detectedExe = String(t3App.executablePath || '').trim();
+  const exeMissing = Boolean(statusData && !detectedExe) || Boolean(customExe && t3App.customValid === false);
+  const shortcutOpen = isSettingsDetailOpen(openDetails, 'attach-shortcut') || exeMissing;
+  const exeHint = customExe && t3App.customValid === false
+    ? '自定义路径不存在，请重新选择或清空以恢复自动检测'
+    : detectedExe
+      ? (t3App.source === 'custom' ? '当前使用自定义路径' : '已自动检测到：' + detectedExe)
+      : '未自动检测到 T3 Code 安装路径，请手动指定 .exe 文件';
+
+  return `
+    <div class="settings-group-title">T3 Code 启动与吸附</div>
+    <div class="pt-card" data-pt-attach-card="1">
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">
+            <span class="side-attach-dot" id="live-attach-dot" style="background:${dotColor};"></span>
+            <span id="live-attach-heading">${esc(heading)}</span>
+          </div>
+          <div class="setting-desc" id="live-attach-sub">${esc(sub)}</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          ${primaryBtnHtml}
+          <button type="button" class="pt-btn" data-pt-action="reattach-cdp">重新吸附</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">自动吸附到 T3 Code</div>
+          <div class="setting-desc">检测到 T3 Code 后自动挂载状态栏与悬浮卡</div>
+        </div>
+        <label class="pt-switch">
+          <input type="checkbox" data-pt-setting="autoAttachT3" ${cfg.autoAttachT3 !== false ? 'checked' : ''} />
+          <span class="pt-switch-track"></span>
+        </label>
+      </div>
+      <details class="pt-settings-details" data-pt-details-key="attach-shortcut"${shortcutOpen ? ' open' : ''}>
+        <summary>启动路径与快捷方式调试参数</summary>
+        <div class="pt-settings-details-body">
+          <div class="setting-row" style="padding:2px 0 10px;align-items:flex-start;flex-direction:column;gap:6px;">
+            <div>
+              <div class="setting-label">T3 Code 程序路径（留空自动检测）</div>
+              <div class="setting-desc${exeMissing ? ' pt-text-warning' : ''}">${esc(exeHint)}</div>
+            </div>
+            <div style="display:flex;gap:6px;width:100%;flex-wrap:wrap;align-items:center;">
+              <input type="text" class="pt-input pt-mono" data-t3-exe-input="1" value="${esc(customExe)}" placeholder="${esc(detectedExe || '例如：C:\\Users\\...\\Programs\\t3code\\T3 Code.exe')}" style="flex:1 1 240px;min-width:180px;" />
+              <button type="button" class="pt-btn pt-desktop-only" data-pt-action="pick-t3-exe">浏览...</button>
+              <button type="button" class="pt-btn pt-btn-accent" data-pt-action="save-t3-exe">保存路径</button>
+              ${customExe ? '<button type="button" class="pt-btn" data-pt-action="clear-t3-exe">恢复自动</button>' : ''}
+            </div>
+          </div>
+          <div class="setting-row" style="padding:8px 0 8px;">
+            <div>
+              <div class="setting-label">自动配置快捷方式调试参数</div>
+              <div class="setting-desc">仅追加 --remote-debugging-port=0，不改动安装文件</div>
+            </div>
+            <label class="pt-switch">
+              <input type="checkbox" data-pt-setting="autoPatchLauncher" ${autoPatch ? 'checked' : ''} />
+              <span class="pt-switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-row" style="padding:8px 0 0;border-bottom:none;">
+            <div>
+              <div class="setting-label">快捷方式修复</div>
+              <div class="setting-desc">T3 Code 更新后可一键重新写入调试启动参数</div>
+            </div>
+            <button type="button" class="pt-btn" data-pt-action="patch-debug">修复快捷方式</button>
+          </div>
+        </div>
+      </details>
+    </div>
+  `;
+}
+
+function renderSettingsViewHtml(statusData = null, fallbackSettings = null, {
+  embedded = false,
+  version = '0.1.0',
+  section = 'general',
+  remoteBridgeUi = null,
+  hostState = null,
+  theme = 'dark',
+  openDetails = null
+} = {}) {
+  const activeSection = normalizeSettingsSection(section);
+  const cfg = statusData?.settings || fallbackSettings || {};
+  const alertCfg = cfg.alertConfig || {};
+  const cdp = statusData?.cdp || {};
+  const currentTheme = (theme === 'light' || theme === 'dark')
+    ? theme
+    : (cfg.theme === 'light' ? 'light' : 'dark');
+  const showOverviewCard = cfg.showOverviewCard !== false;
+  const alertEnabled = alertCfg.enabled !== false;
+  const alertMode = alertCfg.mode || 'smart';
+  const burstThreshold = Number.isFinite(Number(alertCfg.burstThreshold)) ? Number(alertCfg.burstThreshold) : 2;
+  const burstWindowSec = Math.round((Number(alertCfg.burstWindowMs) || 300000) / 1000);
+  const cooldownSec = Math.round((Number(alertCfg.cooldownMs) || 120000) / 1000);
+  const alertThresholdsOpen = isSettingsDetailOpen(openDetails, 'alert-thresholds');
+
+  const daemonInfo = statusData
+    ? `${statusData.httpUrl || 'http://127.0.0.1:17373'} · PID ${statusData.pid || '-'}${cdp.connected ? ` · CDP :${cdp.devToolsPort}` : ''}`
+    : (embedded ? '已通过本地 CDP 桥接连接 T3Tools 服务' : 'http://127.0.0.1:17373');
+
+  const pgRestart = Boolean(statusData?.privacyGuard?.restartRequired);
+  const bridgePeers = Array.isArray(cfg.remoteBridge?.peers) ? cfg.remoteBridge.peers.length : 0;
+  const syncActive = Boolean(cfg.remoteBridge?.server?.enabled || cfg.multiMachineSync?.enabled || bridgePeers > 0);
+  const hasAnyUpdate = Boolean(
+    (statusData?.appUpdate?.hasUpdate && !statusData?.appUpdate?.isSkipped) ||
+    statusData?.runtimeUpdates?.hasUpdates
+  );
+
+  const tabMeta = {
+    general: '',
+    alerts: pgRestart ? '<span class="pt-settings-tab-dot" data-tone="warning" title="隐私规则需重启 T3 Code 生效"></span>' : '',
+    sync: syncActive
+      ? (bridgePeers > 0
+          ? `<span class="pt-settings-tab-count">${bridgePeers}</span>`
+          : '<span class="pt-settings-tab-dot" data-tone="success" title="多机互联已开启"></span>')
+      : '',
+    system: hasAnyUpdate ? '<span class="pt-settings-tab-dot" title="发现可用更新"></span>' : ''
+  };
+
+  const tabsNavHtml = `
+    <div class="pt-settings-tabs" role="tablist" aria-label="设置分类">
+      ${PT_SETTINGS_SECTIONS.map(tab => {
+        const on = tab.id === activeSection;
+        return `<button type="button" class="pt-settings-tab${on ? ' active' : ''}" role="tab" aria-selected="${on ? 'true' : 'false'}" data-pt-settings-tab="${tab.id}"><span>${esc(tab.label)}</span>${tabMeta[tab.id] || ''}</button>`;
+      }).join('')}
+    </div>
+  `;
+
+  const themeControlHtml = embedded
+    ? '<span class="pt-badge pt-badge-muted">跟随 T3 Code</span>'
+    : `
+      <div class="pt-segs" id="settings-theme-segs" role="radiogroup" aria-label="界面主题">
+        <span class="pt-segs-thumb" aria-hidden="true"></span>
+        <button type="button" class="pt-seg-opt${currentTheme === 'dark' ? ' on' : ''}" role="radio" aria-checked="${currentTheme === 'dark' ? 'true' : 'false'}" data-pt-theme="dark">深色</button>
+        <button type="button" class="pt-seg-opt${currentTheme === 'light' ? ' on' : ''}" role="radio" aria-checked="${currentTheme === 'light' ? 'true' : 'false'}" data-pt-theme="light">浅色</button>
+      </div>
+    `;
+
+  const desktopTrayCardHtml = embedded ? '' : `
+    <div class="settings-group-title pt-desktop-only-row">托盘与窗口</div>
+    <div class="pt-card pt-desktop-only-row" style="flex-direction:column;">
+      <div class="setting-row" style="width:100%;">
+        <div>
+          <div class="setting-label">关闭或最小化时缩放到托盘</div>
+          <div class="setting-desc">隐藏主窗口并保持后台吸附</div>
+        </div>
+        <label class="pt-switch">
+          <input type="checkbox" data-pt-setting="minimizeToTray" ${cfg.minimizeToTray !== false ? 'checked' : ''} />
+          <span class="pt-switch-track"></span>
+        </label>
+      </div>
+      <div class="setting-row" style="width:100%;">
+        <div>
+          <div class="setting-label">启动时静默缩放到托盘</div>
+          <div class="setting-desc">不弹出主窗口，后台自动吸附</div>
+        </div>
+        <label class="pt-switch">
+          <input type="checkbox" data-pt-setting="startMinimizedToTray" ${cfg.startMinimizedToTray ? 'checked' : ''} />
+          <span class="pt-switch-track"></span>
+        </label>
+      </div>
+      <div class="setting-row" style="width:100%;">
+        <div>
+          <div class="setting-label">开机自启（托盘模式）</div>
+          <div class="setting-desc">随系统登录静默启动到托盘</div>
+        </div>
+        <label class="pt-switch">
+          <input type="checkbox" data-pt-host-setting="launchOnStartup" ${hostState?.launchOnStartup ? 'checked' : ''} />
+          <span class="pt-switch-track"></span>
+        </label>
+      </div>
+      <div class="setting-row" style="width:100%;">
+        <div>
+          <div class="setting-label">隐藏到系统托盘</div>
+          <div class="setting-desc">立即收起主窗口到托盘</div>
+        </div>
+        <button type="button" class="pt-btn" data-pt-action="hide-to-tray">隐藏到托盘</button>
+      </div>
+    </div>
+  `;
+
+  const alertCardHtml = `
+    <div class="settings-group-title">异常通知</div>
+    <div class="pt-card" data-pt-alerts-card="1">
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">开启异常告警</div>
+          <div class="setting-desc">后台检测新产生的模型或会话失败</div>
+        </div>
+        <label class="pt-switch">
+          <input type="checkbox" data-alert-setting="enabled" ${alertEnabled ? 'checked' : ''} />
+          <span class="pt-switch-track"></span>
+        </label>
+      </div>
+      <div class="setting-row"${alertEnabled ? '' : ' hidden'}>
+        <div>
+          <div class="setting-label">告警策略</div>
+          <div class="setting-desc">控制通知频率，避免偶发抖动刷屏</div>
+        </div>
+        <select class="pt-select" aria-label="告警模式" data-alert-setting="mode" style="max-width:300px;">
+          <option value="smart"${alertMode === 'smart' ? ' selected' : ''}>智能聚合（推荐）</option>
+          <option value="every"${alertMode === 'every' ? ' selected' : ''}>每次失败立即提醒</option>
+          <option value="quiet"${alertMode === 'quiet' ? ' selected' : ''}>安静模式（仅计数，不弹通知）</option>
+        </select>
+      </div>
+      <div class="setting-row"${alertEnabled && alertMode !== 'quiet' ? '' : ' hidden'}>
+        <div>
+          <div class="setting-label">系统托盘弹窗通知</div>
+          <div class="setting-desc">最小化到托盘时弹出通知，点击打开模型分析</div>
+        </div>
+        <label class="pt-switch">
+          <input type="checkbox" data-alert-setting="desktopNotification" ${alertCfg.desktopNotification !== false ? 'checked' : ''} />
+          <span class="pt-switch-track"></span>
+        </label>
+      </div>
+      <div class="setting-row"${alertEnabled && alertMode !== 'quiet' ? '' : ' hidden'}>
+        <div>
+          <div class="setting-label">测试通知</div>
+          <div class="setting-desc">发送一条测试通知验证弹窗效果</div>
+        </div>
+        <button type="button" class="pt-btn" data-pt-action="test-alert">发送测试</button>
+      </div>
+      ${alertEnabled && alertMode === 'smart' ? `
+        <details class="pt-settings-details" data-pt-details-key="alert-thresholds"${alertThresholdsOpen ? ' open' : ''}>
+          <summary>高级：聚合与冷却阈值（${esc(burstThreshold)} 次 / ${esc(burstWindowSec)}s 窗口 / ${esc(cooldownSec)}s 冷却）</summary>
+          <div class="pt-settings-details-body">
+            <div>同模型在时间窗口内达到失败次数即提醒，冷却期内自动合并；限流、权限受限与会话中断立即提醒。</div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <label class="pt-muted" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;">次数 <input class="pt-input pt-mono" type="number" min="1" max="20" value="${esc(burstThreshold)}" data-alert-setting="burstThreshold" style="width:58px;" /></label>
+              <label class="pt-muted" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;">窗口(秒) <input class="pt-input pt-mono" type="number" min="60" max="1800" step="10" value="${esc(burstWindowSec)}" data-alert-setting="burstWindowMs" style="width:68px;" /></label>
+              <label class="pt-muted" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;">冷却(秒) <input class="pt-input pt-mono" type="number" min="15" max="1800" step="10" value="${esc(cooldownSec)}" data-alert-setting="cooldownMs" style="width:68px;" /></label>
+            </div>
+          </div>
+        </details>
+      ` : ''}
+    </div>
+  `;
+
+  const serviceCardHtml = `
+    <div class="settings-group-title">${embedded ? '服务信息' : '服务与控制'}</div>
+    <div class="pt-card">
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">本地服务</div>
+          <div class="setting-desc pt-mono" id="settings-daemon-info">${esc(daemonInfo)}</div>
+        </div>
+        ${embedded
+          ? '<span class="pt-badge pt-badge-ok">已吸附</span>'
+          : `<div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="pt-btn pt-desktop-only" data-pt-action="open-external">浏览器打开</button>
+              <button type="button" class="pt-btn pt-btn-danger pt-desktop-only" data-pt-action="exit-app">退出 T3Tools</button>
+            </div>`}
+      </div>
+    </div>
+  `;
+
+  return `
+    <div class="settings-wrap" data-pt-settings-root="1" data-pt-settings-mode="${embedded ? 'embedded' : 'standalone'}">
+      ${tabsNavHtml}
+
+      <div class="pt-settings-panel${activeSection === 'general' ? ' active' : ''}" role="tabpanel" data-pt-settings-panel="general"${activeSection === 'general' ? '' : ' hidden'}>
+        <div class="settings-group-title">外观与挂件</div>
+        <div class="pt-card">
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">界面主题</div>
+              <div class="setting-desc">${embedded ? '自动同步当前 T3 Code 深色 / 浅色主题' : '切换独立窗口深色或浅色外观'}</div>
+            </div>
+            ${themeControlHtml}
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">显示输入框状态栏</div>
+              <div class="setting-desc">底部展示速度、首字延迟、缓存命中与上下文占用</div>
+            </div>
+            <label class="pt-switch">
+              <input type="checkbox" data-pt-setting="showComposerBar" ${cfg.showComposerBar !== false ? 'checked' : ''} />
+              <span class="pt-switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">显示运行进度与额度面板</div>
+              <div class="setting-desc">展示当前会话步骤进度与账号额度池</div>
+            </div>
+            <label class="pt-switch">
+              <input type="checkbox" data-pt-setting="showOverviewCard" ${showOverviewCard ? 'checked' : ''} />
+              <span class="pt-switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-row"${showOverviewCard ? '' : ' hidden'}>
+            <div>
+              <div class="setting-label">右侧面板防遮挡策略</div>
+              <div class="setting-desc">打开右侧面板时自动停靠合并，或贴齐对话区避让</div>
+            </div>
+            <select class="pt-select" aria-label="右侧面板防遮挡策略" data-pt-setting="overviewMode" style="max-width:260px;">
+              <option value="adaptive"${(cfg.overviewMode || 'adaptive') === 'adaptive' ? ' selected' : ''}>自适应合并 + 避让（推荐）</option>
+              <option value="avoid"${cfg.overviewMode === 'avoid' ? ' selected' : ''}>仅自动避让浮窗</option>
+              <option value="fixed"${cfg.overviewMode === 'fixed' ? ' selected' : ''}>固定视口右上角</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">左下角用量统计时间</div>
+              <div class="setting-desc">侧边栏左下角展示的 tokens 与费用统计周期</div>
+            </div>
+            <select class="pt-select" aria-label="左下角用量统计时间" data-pt-setting="sidebarUsageRange" style="max-width:240px;">
+              <option value="today"${(cfg.sidebarUsageRange || 'today') === 'today' ? ' selected' : ''}>今日</option>
+              <option value="24h"${cfg.sidebarUsageRange === '24h' ? ' selected' : ''}>近 24 小时</option>
+              <option value="weeklyQuota"${cfg.sidebarUsageRange === 'weeklyQuota' ? ' selected' : ''}>本周限额周期</option>
+              <option value="week"${cfg.sidebarUsageRange === 'week' ? ' selected' : ''}>本周（自然周）</option>
+              <option value="7d"${cfg.sidebarUsageRange === '7d' ? ' selected' : ''}>近 7 天</option>
+              <option value="30d"${cfg.sidebarUsageRange === '30d' ? ' selected' : ''}>近 30 天</option>
+              <option value="all"${cfg.sidebarUsageRange === 'all' ? ' selected' : ''}>全部历史</option>
+            </select>
+          </div>
+        </div>
+        ${desktopTrayCardHtml}
+      </div>
+
+      <div class="pt-settings-panel${activeSection === 'alerts' ? ' active' : ''}" role="tabpanel" data-pt-settings-panel="alerts"${activeSection === 'alerts' ? '' : ' hidden'}>
+        ${alertCardHtml}
+        <div id="settings-privacy-guard-slot" class="pt-settings-slot">${renderPrivacyGuardCardHtml(statusData, fallbackSettings, { embedded, openDetails })}</div>
+      </div>
+
+      <div class="pt-settings-panel${activeSection === 'sync' ? ' active' : ''}" role="tabpanel" data-pt-settings-panel="sync"${activeSection === 'sync' ? '' : ' hidden'}>
+        <div class="pt-settings-tip"><strong>跨机实时桥接</strong>用于实时查看另一台电脑的速度、步骤与额度；<strong>多机目录同步</strong>用于汇总多台电脑的历史 Token 与费用。单机使用均无需开启。</div>
+        <div id="settings-remote-bridge-slot" class="pt-settings-slot">${renderRemoteBridgeCardHtml(statusData, fallbackSettings, remoteBridgeUi, { embedded, openDetails })}</div>
+        <div id="settings-multi-machine-sync-slot" class="pt-settings-slot">${renderMultiMachineSyncCardHtml(statusData, fallbackSettings)}</div>
+      </div>
+
+      <div class="pt-settings-panel${activeSection === 'system' ? ' active' : ''}" role="tabpanel" data-pt-settings-panel="system"${activeSection === 'system' ? '' : ' hidden'}>
+        ${embedded ? '' : renderStandaloneAttachCardHtml(statusData, cfg, hostState, openDetails)}
+        ${renderEmbeddedAppUpdateCardHtml(statusData, fallbackSettings, version)}
+        ${renderRuntimeUpdatesCardHtml(statusData, { embedded })}
+        ${serviceCardHtml}
+      </div>
+    </div>
+  `;
+}
+
+function renderEmbeddedSettingsHtml(statusData = null, fallbackSettings = null, version = '0.1.0', remoteBridgeUi = null, section = 'general', openDetails = null) {
+  return renderSettingsViewHtml(statusData, fallbackSettings, {
+    embedded: true,
+    version,
+    section,
+    remoteBridgeUi,
+    openDetails
+  });
 }
 
 function renderDashboardHtml(data, uiState, {
@@ -5918,6 +6407,7 @@ function renderDashboardHtml(data, uiState, {
   statusData = null,
   fallbackSettings = null,
   remoteBridgeUi = null,
+  openSettingsDetails = null,
   dismissedAppUpdateVer = '',
   loading = false,
   error = '',
@@ -5954,7 +6444,14 @@ function renderDashboardHtml(data, uiState, {
 
   let activeBodyHtml = '';
   if (tab === 'settings') {
-    activeBodyHtml = renderEmbeddedSettingsHtml(statusData, fallbackSettings, version, remoteBridgeUi);
+    activeBodyHtml = renderEmbeddedSettingsHtml(
+      statusData,
+      fallbackSettings,
+      version,
+      remoteBridgeUi,
+      uiState?.settingsSection || 'general',
+      openSettingsDetails
+    );
   } else if (!data && loading) {
     activeBodyHtml = '<div class="pt-card" style="text-align:center;padding:36px;">正在加载数据...</div>';
   } else if (!data && error) {

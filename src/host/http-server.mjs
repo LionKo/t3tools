@@ -345,9 +345,9 @@ export function createHttpServer({
           return;
         }
         if (pathname === '/api/t3/launch') {
-          await readJsonBody(req);
-          const data = typeof onLaunchT3 === 'function' ? await onLaunchT3() : { ok: false, error: '未启用' };
-          json(res, data?.ok === false ? 400 : 200, { ok: data?.ok !== false, data, error: data?.error || '' });
+          const body = await readJsonBody(req);
+          const data = typeof onLaunchT3 === 'function' ? await onLaunchT3(body) : { ok: false, error: '未启用' };
+          json(res, data?.ok === false ? 400 : 200, { ok: data?.ok !== false, code: data?.code || '', data, error: data?.error || '' });
           return;
         }
         if (pathname === '/api/t3/relaunch') {

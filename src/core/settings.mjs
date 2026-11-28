@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS = {
   theme: 'dark',
   autoPatchLauncher: true,
   autoAttachT3: true,
+  t3ExecutablePath: '',
   minimizeToTray: true,
   startMinimizedToTray: false,
   launchOnStartup: false,
@@ -113,6 +114,13 @@ export function sanitizeSettingsPatch(patch) {
   if (Object.prototype.hasOwnProperty.call(patch, 'theme')) {
     if (!VALID_THEMES.has(patch.theme)) throw new Error('theme 必须为 dark 或 light');
     clean.theme = patch.theme;
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 't3ExecutablePath')) {
+    if (typeof patch.t3ExecutablePath !== 'string') throw new Error('t3ExecutablePath 必须为字符串');
+    const exePath = patch.t3ExecutablePath.trim().replace(/^"(.*)"$/, '$1').trim();
+    if (exePath.length > 500 || /[\0\r\n]/.test(exePath)) throw new Error('t3ExecutablePath 路径格式无效');
+    if (exePath && !/\.exe$/i.test(exePath)) throw new Error('t3ExecutablePath 必须指向 .exe 可执行文件');
+    clean.t3ExecutablePath = exePath;
   }
   if (Object.prototype.hasOwnProperty.call(patch, 'overviewMode')) {
     if (!VALID_OVERVIEW_MODES.has(patch.overviewMode)) throw new Error('overviewMode 必须为 adaptive、avoid 或 fixed');
@@ -266,7 +274,18 @@ export function atomicWriteJson(filePath, value) {
   const tempPath = `${filePath}.${randomUUID()}.tmp`;
   try {
     writeFileSync(tempPath, JSON.stringify(value, null, 2) + '\n', 'utf8');
-    renameSync(tempPath, filePath);
+    const maxAttempts = process.platform === 'win32' ? 4 : 1;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        renameSync(tempPath, filePath);
+        break;
+      } catch (err) {
+        if (attempt >= maxAttempts || !['EPERM', 'EBUSY', 'EACCES'].includes(err?.code)) {
+          throw err;
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, attempt * 20);
+      }
+    }
   } finally {
     try { unlinkSync(tempPath); } catch {}
   }

@@ -1,8 +1,26 @@
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 const uiDir = dirname(fileURLToPath(import.meta.url));
+let cachedSettingsRendererSrc = '';
+let cachedSettingsRendererFn = null;
+
+function renderInitialStandaloneSettingsHtml(sharedViewsSrc, { version = '0.1.0', theme = 'dark' } = {}) {
+  if (cachedSettingsRendererSrc !== sharedViewsSrc || typeof cachedSettingsRendererFn !== 'function') {
+    const sandbox = {};
+    runInNewContext(`${sharedViewsSrc}\nthis.__renderSettingsViewHtml = renderSettingsViewHtml;`, sandbox);
+    cachedSettingsRendererSrc = sharedViewsSrc;
+    cachedSettingsRendererFn = sandbox.__renderSettingsViewHtml;
+  }
+  return cachedSettingsRendererFn(null, { theme }, {
+    embedded: false,
+    version,
+    section: 'general',
+    theme
+  });
+}
 
 function escapeHtml(val) {
   return String(val ?? '')
@@ -40,6 +58,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
   const sharedCss = extractSharedCss(sharedViewsSrc);
   const safeVersion = escapeHtml(version);
   const initialTheme = theme === 'light' ? 'light' : 'dark';
+  const initialSettingsHtml = renderInitialStandaloneSettingsHtml(sharedViewsSrc, { version, theme: initialTheme });
   const bootConfig = safeJsonForHtmlScript({ apiBase, authToken, version, theme: initialTheme });
 
   return `<!doctype html>
@@ -228,7 +247,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           <span class="side-logo">T3</span>
           <span>T3Tools</span>
           <span class="side-ver">v${safeVersion}</span>
-          <span class="side-ver-dot" id="side-update-dot" title="发现新版本，点击前往设置更新"></span>
+          <span class="side-ver-dot" id="side-update-dot" data-pt-action="goto-update-settings" style="cursor:pointer;" title="发现新版本，点击前往设置更新"></span>
         </span>
       </div>
 
@@ -258,6 +277,10 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         <button type="button" class="nav-item" data-view="settings">
           <svg class="nav-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span>设置</span>
+        </button>
+        <button type="button" class="side-launch-btn" id="side-t3-launch-btn" data-pt-action="t3-primary" data-mode="launch" title="以吸附模式启动 T3 Code">
+          <svg class="side-launch-ic" id="side-t3-launch-ic" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.25 3.1a.75.75 0 0 1 1.13-.65l7.5 4.9a.75.75 0 0 1 0 1.3l-7.5 4.9A.75.75 0 0 1 4.25 12.9V3.1z"/></svg>
+          <span id="side-t3-launch-text">启动 T3 Code</span>
         </button>
         <button type="button" class="side-attach" id="side-attach-pill" data-state="waiting" data-pt-action="goto-settings" title="T3 Code 连接状态">
           <span class="side-attach-dot"></span>
@@ -320,243 +343,8 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         <!-- View 4: Requests & Cache Anomalies -->
         <section class="app-view" id="view-requests"></section>
 
-        <!-- View 5: Settings (Clean Magpie-style dedicated settings view) -->
-        <section class="app-view" id="view-settings">
-          <div class="settings-wrap">
-            <div class="settings-group-title">外观</div>
-            <div class="pt-card">
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">界面主题</div>
-                  <div class="setting-desc">切换深色或浅色外观</div>
-                </div>
-                <div class="pt-segs" id="settings-theme-segs" role="radiogroup" aria-label="界面主题">
-                  <span class="pt-segs-thumb" aria-hidden="true"></span>
-                  <button type="button" class="pt-seg-opt" role="radio" data-pt-theme="dark">深色</button>
-                  <button type="button" class="pt-seg-opt" role="radio" data-pt-theme="light">浅色</button>
-                </div>
-              </div>
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">左下角用量统计时间</div>
-                  <div class="setting-desc">选择 T3 Code 侧边栏左下角展示的 tokens 与费用统计周期</div>
-                </div>
-                <select class="pt-select" aria-label="左下角用量统计时间" data-pt-setting="sidebarUsageRange" style="max-width:290px;">
-                  <option value="today">今日</option>
-                  <option value="24h">近 24 小时</option>
-                  <option value="weeklyQuota">本周限额周期</option>
-                  <option value="week">本周（自然周）</option>
-                  <option value="7d">近 7 天</option>
-                  <option value="30d">近 30 天</option>
-                  <option value="all">全部历史</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="settings-group-title">异常通知</div>
-            <div class="pt-card">
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">开启异常告警</div>
-                  <div class="setting-desc">后台增量检测新产生的模型或会话失败</div>
-                </div>
-                <label class="pt-switch">
-                  <input type="checkbox" data-alert-setting="enabled" checked />
-                  <span class="pt-switch-track"></span>
-                </label>
-              </div>
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">告警策略</div>
-                  <div class="setting-desc">控制通知频率，避免偶发抖动刷屏</div>
-                </div>
-                <select class="pt-select" aria-label="告警模式" data-alert-setting="mode" style="max-width:320px;">
-                  <option value="smart">智能聚合（限流/权限/会话失败立即提醒）</option>
-                  <option value="every">每次失败立即提醒</option>
-                  <option value="quiet">安静模式（仅独立端计数，不弹通知）</option>
-                </select>
-              </div>
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">聚合与冷却</div>
-                  <div class="setting-desc">同模型在窗口内达阈值即提醒，冷却期内合并</div>
-                </div>
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <label class="pt-muted" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;">次数 <input class="pt-input pt-mono" type="number" min="1" max="20" data-alert-setting="burstThreshold" style="width:58px;" /></label>
-                  <label class="pt-muted" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;">窗口(秒) <input class="pt-input pt-mono" type="number" min="60" max="1800" step="10" data-alert-setting="burstWindowMs" style="width:68px;" /></label>
-                  <label class="pt-muted" style="display:inline-flex;align-items:center;gap:4px;font-size:11px;">冷却(秒) <input class="pt-input pt-mono" type="number" min="15" max="1800" step="10" data-alert-setting="cooldownMs" style="width:68px;" /></label>
-                </div>
-              </div>
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">系统托盘弹窗通知</div>
-                  <div class="setting-desc">最小化到托盘时弹出通知，点击打开「模型分析」</div>
-                </div>
-                <label class="pt-switch">
-                  <input type="checkbox" data-alert-setting="desktopNotification" checked />
-                  <span class="pt-switch-track"></span>
-                </label>
-              </div>
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">测试通知</div>
-                  <div class="setting-desc">发送一条测试通知以验证托盘弹窗</div>
-                </div>
-                <button type="button" class="pt-btn" data-pt-action="test-alert">发送测试</button>
-              </div>
-            </div>
-            <div class="settings-group-title">T3 Code 吸附</div>
-            <div class="pt-card">
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">
-                    <span class="side-attach-dot" id="live-attach-dot"></span>
-                    <span id="live-attach-heading">正在检测 T3 Code...</span>
-                  </div>
-                  <div class="setting-desc" id="live-attach-sub">自动连接本地 T3 Code 并挂载状态栏与悬浮卡</div>
-                </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                  <button type="button" class="pt-btn pt-btn-accent" id="pt-t3-primary-btn" data-pt-action="t3-primary" style="display:none;"></button>
-                  <button type="button" class="pt-btn" data-pt-action="reattach-cdp">重新吸附</button>
-                </div>
-              </div>
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">自动吸附到 T3 Code</div>
-                  <div class="setting-desc">检测到 T3 Code 后自动挂载状态栏与悬浮卡</div>
-                </div>
-                <label class="pt-switch">
-                  <input type="checkbox" data-pt-setting="autoAttachT3" checked />
-                  <span class="pt-switch-track"></span>
-                </label>
-              </div>
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">自动配置快捷方式调试参数</div>
-                  <div class="setting-desc">仅追加 --remote-debugging-port=0，不改动安装文件</div>
-                </div>
-                <label class="pt-switch">
-                  <input type="checkbox" data-pt-setting="autoPatchLauncher" checked />
-                  <span class="pt-switch-track"></span>
-                </label>
-              </div>
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">快捷方式修复</div>
-                  <div class="setting-desc">T3 Code 更新后可一键重新注入调试启动参数</div>
-                </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                  <button type="button" class="pt-btn" data-pt-action="patch-debug">修复快捷方式</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="settings-group-title pt-desktop-only-row">托盘与窗口</div>
-            <div class="pt-card pt-desktop-only-row" style="flex-direction:column;">
-              <div class="setting-row" style="width:100%;">
-                <div>
-                  <div class="setting-label">关闭或最小化时缩放到托盘</div>
-                  <div class="setting-desc">隐藏主窗口并保持后台吸附</div>
-                </div>
-                <label class="pt-switch">
-                  <input type="checkbox" data-pt-setting="minimizeToTray" checked />
-                  <span class="pt-switch-track"></span>
-                </label>
-              </div>
-              <div class="setting-row" style="width:100%;">
-                <div>
-                  <div class="setting-label">启动时静默缩放到托盘</div>
-                  <div class="setting-desc">不弹出主窗口，后台自动吸附 T3 Code</div>
-                </div>
-                <label class="pt-switch">
-                  <input type="checkbox" data-pt-setting="startMinimizedToTray" />
-                  <span class="pt-switch-track"></span>
-                </label>
-              </div>
-              <div class="setting-row" style="width:100%;">
-                <div>
-                  <div class="setting-label">开机自启（托盘模式）</div>
-                  <div class="setting-desc">随系统登录静默启动到托盘</div>
-                </div>
-                <label class="pt-switch">
-                  <input type="checkbox" data-pt-host-setting="launchOnStartup" />
-                  <span class="pt-switch-track"></span>
-                </label>
-              </div>
-              <div class="setting-row" style="width:100%;">
-                <div>
-                  <div class="setting-label">隐藏到系统托盘</div>
-                  <div class="setting-desc">立即收起主窗口到托盘</div>
-                </div>
-                <button type="button" class="pt-btn" data-pt-action="hide-to-tray">隐藏到托盘</button>
-              </div>
-            </div>
-
-            <div id="settings-privacy-guard-slot"></div>
-
-            <div id="settings-remote-bridge-slot"></div>
-
-            <div id="settings-multi-machine-sync-slot"></div>
-
-            <div class="settings-group-title">应用更新</div>
-            <div class="pt-card">
-              <div class="setting-row" style="align-items:flex-start;">
-                <div style="min-width:0;flex:1;">
-                  <div class="setting-label">
-                    <span id="settings-update-heading">T3Tools v${safeVersion}</span>
-                    <span class="pt-mode-chip" id="settings-install-mode">检测中</span>
-                  </div>
-                  <div class="setting-desc" id="settings-update-sub">自动从 GitHub Releases 检查更新，点击即可完成校验与重启升级</div>
-                  <div class="pt-update-progress" id="settings-update-progress" style="display:none;width:220px;margin-top:8px;">
-                    <div class="pt-update-progress-fill" id="settings-update-fill"></div>
-                  </div>
-                  <div class="pt-update-notes" id="settings-update-notes" style="display:none;"></div>
-                </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;flex:none;">
-                  <button type="button" class="pt-btn pt-btn-accent" id="settings-update-install-btn" data-pt-action="install-app-update" style="display:none;">立即更新</button>
-                  <button type="button" class="pt-btn" id="settings-update-check-btn" data-pt-action="check-app-update">检查更新</button>
-                  <button type="button" class="pt-btn" id="settings-update-release-btn" data-pt-action="open-release-url" style="display:none;">Release 页面</button>
-                </div>
-              </div>
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">启动及后台自动检查更新</div>
-                  <div class="setting-desc">按设定频率检查 GitHub Releases；打开窗口或设置页超过 5 分钟也会自动静默复查</div>
-                </div>
-                <label class="pt-switch">
-                  <input type="checkbox" data-app-update-setting="autoCheck" checked />
-                  <span class="pt-switch-track"></span>
-                </label>
-              </div>
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">后台检查频率</div>
-                  <div class="setting-desc">参考 Magpie，修改后立即生效（无需重启 T3Tools）</div>
-                </div>
-                <select class="pt-select" aria-label="后台检查频率" data-app-update-setting="checkIntervalMinutes" style="max-width:220px;">
-                  <option value="30">每 30 分钟</option>
-                  <option value="60" selected>每 1 小时（默认）</option>
-                  <option value="360">每 6 小时</option>
-                  <option value="1440">每天（24 小时）</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="settings-group-title">服务与控制</div>
-            <div class="pt-card">
-              <div class="setting-row">
-                <div>
-                  <div class="setting-label">本地服务</div>
-                  <div class="setting-desc pt-mono" id="settings-daemon-info">http://127.0.0.1:17373</div>
-                </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                  <button type="button" class="pt-btn pt-desktop-only" data-pt-action="open-external">浏览器打开</button>
-                  <button type="button" class="pt-btn pt-btn-danger pt-desktop-only" data-pt-action="exit-app">退出 T3Tools</button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
+        <!-- View 5: Settings (Unified 4-tab settings renderer shared with embedded overlay) -->
+        <section class="app-view" id="view-settings">${initialSettingsHtml}</section>
       </div>
     </div>
   </div>
@@ -586,16 +374,16 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
       themeSync.register(document.body);
 
       let lastThemeMutationAt = 0;
-      const settingsThemeSegsEl = document.getElementById('settings-theme-segs');
       function syncSettingsThemeSegs({ animate = false } = {}) {
-        if (!settingsThemeSegsEl) return;
+        const segsEl = document.getElementById('settings-theme-segs');
+        if (!segsEl) return;
         const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
-        for (const btn of settingsThemeSegsEl.querySelectorAll('[data-pt-theme]')) {
+        for (const btn of segsEl.querySelectorAll('[data-pt-theme]')) {
           const on = btn.getAttribute('data-pt-theme') === cur;
           btn.classList.toggle('on', on);
           btn.setAttribute('aria-checked', on ? 'true' : 'false');
         }
-        positionSegsThumb(settingsThemeSegsEl, { animate });
+        positionSegsThumb(segsEl, { animate });
       }
       function applyTheme(nextTheme, { notifyHost = false, animate = false } = {}) {
         const normalized = nextTheme === 'light' ? 'light' : 'dark';
@@ -636,6 +424,16 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         const stored = localStorage.getItem('t3tools.lastView');
         if (stored && VIEW_TITLES[stored]) savedView = stored;
       } catch {}
+
+      let savedSection = 'general';
+      try {
+        const storedSec = localStorage.getItem('t3tools.settingsSection');
+        if (storedSec) savedSection = normalizeSettingsSection(storedSec);
+      } catch {}
+      let activeSettingsSection = urlParams.get('section')
+        ? normalizeSettingsSection(urlParams.get('section'))
+        : savedSection;
+      const openSettingsDetails = new Set();
 
       let activeView = urlParams.get('view') && VIEW_TITLES[urlParams.get('view')] ? urlParams.get('view') : savedView;
       let sideCollapsed = false;
@@ -719,7 +517,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         const slot = document.getElementById('settings-remote-bridge-slot');
         if (!slot) return;
         const cfg = statusData?.settings || {};
-        slot.innerHTML = renderRemoteBridgeCardHtml(statusData, cfg, remoteBridgeUi, { embedded: false });
+        slot.innerHTML = renderRemoteBridgeCardHtml(statusData, cfg, remoteBridgeUi, { embedded: false, openDetails: openSettingsDetails });
       }
       function updateStandaloneBridgePreviewDom() {
         const slot = document.querySelector('#settings-remote-bridge-slot [data-bridge-preview-slot]');
@@ -779,11 +577,10 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
 
       const sideAttachPill = document.getElementById('side-attach-pill');
       const sideAttachText = document.getElementById('side-attach-text');
-      const liveAttachDot = document.getElementById('live-attach-dot');
-      const liveAttachHeading = document.getElementById('live-attach-heading');
-      const liveAttachSub = document.getElementById('live-attach-sub');
-      const t3PrimaryBtn = document.getElementById('pt-t3-primary-btn');
-      const settingsDaemonInfo = document.getElementById('settings-daemon-info');
+      const sideT3LaunchBtn = document.getElementById('side-t3-launch-btn');
+      const sideT3LaunchIc = document.getElementById('side-t3-launch-ic');
+      const sideT3LaunchText = document.getElementById('side-t3-launch-text');
+      let t3LaunchBusy = false;
       const badgeQuotasEl = document.getElementById('nav-badge-quotas');
       const badgeAnomEl = document.getElementById('nav-badge-anomalies');
       const sideUpdateDotEl = document.getElementById('side-update-dot');
@@ -795,15 +592,6 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
       const updateBannerInstallEl = document.getElementById('pt-update-banner-install');
       const updateBannerSkipEl = document.getElementById('pt-update-banner-skip');
       const updateBannerDismissEl = document.getElementById('pt-update-banner-dismiss');
-      const settingsUpdHeadEl = document.getElementById('settings-update-heading');
-      const settingsUpdModeEl = document.getElementById('settings-install-mode');
-      const settingsUpdSubEl = document.getElementById('settings-update-sub');
-      const settingsUpdProgEl = document.getElementById('settings-update-progress');
-      const settingsUpdFillEl = document.getElementById('settings-update-fill');
-      const settingsUpdNotesEl = document.getElementById('settings-update-notes');
-      const settingsUpdInstallBtn = document.getElementById('settings-update-install-btn');
-      const settingsUpdCheckBtn = document.getElementById('settings-update-check-btn');
-      const settingsUpdReleaseBtn = document.getElementById('settings-update-release-btn');
       let dismissedBannerVersion = '';
       let fastUpdatePollTimer = null;
       let shownJustUpdated = '';
@@ -813,6 +601,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
       const viewQuotasEl = document.getElementById('view-quotas');
       const viewModelsEl = document.getElementById('view-models');
       const viewRequestsEl = document.getElementById('view-requests');
+      const viewSettingsEl = document.getElementById('view-settings');
 
       shellEl.setAttribute('data-side-collapsed', sideCollapsed ? 'true' : 'false');
 
@@ -947,11 +736,53 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         fetchDash();
       }
 
-      function switchView(nextView, { resetScroll = true } = {}) {
+      function switchSettingsSection(nextSection) {
+        activeSettingsSection = syncSettingsTabsDom(viewSettingsEl, nextSection);
+        try { localStorage.setItem('t3tools.settingsSection', activeSettingsSection); } catch {}
+        if (activeSettingsSection === 'general') {
+          syncSettingsThemeSegs({ animate: false });
+        }
+      }
+
+      function isEditingSettingsForm() {
+        if (!viewSettingsEl) return false;
+        if (remoteBridgeUi.serverDirty) return true;
+        if (viewSettingsEl.querySelector('[data-bridge-pairing-input]')?.value?.trim()) return true;
+        const activeEl = document.activeElement;
+        if (activeEl && viewSettingsEl.contains(activeEl)) {
+          const tag = String(activeEl.tagName || '').toUpperCase();
+          if (tag === 'SELECT') return true;
+          if (tag === 'INPUT' && activeEl.type !== 'checkbox' && activeEl.type !== 'radio') return true;
+        }
+        return false;
+      }
+
+      function renderSettingsView({ force = false } = {}) {
+        if (!viewSettingsEl) return;
+        if (!force && isEditingSettingsForm()) return;
+        const cfg = statusData?.settings || {};
+        const curTheme = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+        viewSettingsEl.innerHTML = renderSettingsViewHtml(statusData, cfg, {
+          embedded: false,
+          version: boot.version,
+          section: activeSettingsSection,
+          remoteBridgeUi,
+          hostState,
+          theme: curTheme,
+          openDetails: openSettingsDetails
+        });
+        syncSettingsThemeSegs({ animate: false });
+      }
+
+      function switchView(nextView, { resetScroll = true, settingsSection = '' } = {}) {
         if (!VIEW_TITLES[nextView]) return;
         closePtPopMenu();
         activeView = nextView;
         state.tab = nextView;
+        if (nextView === 'settings' && settingsSection) {
+          activeSettingsSection = normalizeSettingsSection(settingsSection);
+          try { localStorage.setItem('t3tools.settingsSection', activeSettingsSection); } catch {}
+        }
         try { localStorage.setItem('t3tools.lastView', nextView); } catch {}
 
         topTitleEl.textContent = VIEW_TITLES[nextView];
@@ -967,13 +798,14 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
 
         renderActiveView();
         if (nextView === 'settings') {
+          syncSettingsTabsDom(viewSettingsEl, activeSettingsSection);
           syncSettingsThemeSegs({ animate: false });
           fetchStatus({ fresh: true });
           postHostMessage({ action: 'getHostState' });
         }
       }
 
-      function renderShellStatus() {
+      function renderShellStatus({ forceSettings = false } = {}) {
         const cdp = statusData?.cdp || {};
         const cfg = statusData?.settings || {};
         const unreadFailed = statusData?.alerts?.unreadCount || 0;
@@ -987,33 +819,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           badge.style.display = unread ? '' : 'none';
           badge.hidden = !unread;
         }
-        for (const el of document.querySelectorAll('[data-alert-setting]')) {
-          const key = el.dataset.alertSetting;
-          if (cfg.alertConfig) {
-            if (pendingSettings.has('alert.' + key) || (el.type === 'number' && el === document.activeElement)) continue;
-            if (el.type === 'number') el.value = cfg.alertConfig[key] / (key.endsWith('Ms') ? 1000 : 1);
-            else if (key === 'mode') el.value = cfg.alertConfig[key];
-            else el.checked = cfg.alertConfig[key];
-          }
-        }
         const autoAttach = cfg.autoAttachT3 !== false && cdp.enabled !== false;
-
-        if (settingsDaemonInfo && statusData) {
-          settingsDaemonInfo.textContent =
-            (statusData.httpUrl || location.origin) +
-            ' · PID ' + (statusData.pid || '-') +
-            (cdp.connected ? (' · CDP :' + cdp.devToolsPort) : '');
-        }
-
-        for (const el of document.querySelectorAll('[data-pt-setting]')) {
-          const key = el.getAttribute('data-pt-setting');
-          if (!pendingSettings.has(key) && Object.prototype.hasOwnProperty.call(cfg, key)) {
-            if (el.type === 'checkbox') el.checked = Boolean(cfg[key]);
-            else el.value = String(cfg[key] ?? '');
-          }
-        }
-        const autoStartEl = document.querySelector('[data-pt-host-setting="launchOnStartup"]');
-        if (autoStartEl && !pendingSettings.has('launchOnStartup')) autoStartEl.checked = Boolean(hostState.launchOnStartup);
 
         if (!pendingSettings.has('theme') && (cfg.theme === 'light' || cfg.theme === 'dark') && Date.now() - lastThemeMutationAt > 2500) {
           const curTheme = document.documentElement.getAttribute('data-theme');
@@ -1024,80 +830,47 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
 
         let pillState = 'waiting';
         let sideLabel = '等待 T3 Code...';
-        let heading = '等待 T3 Code 启动';
-        let sub = cdp.message || '检测到 T3 Code 启动后将自动吸附';
+        const isT3Running = Boolean(hostState.t3UiRunning || statusData?.t3App?.running);
 
         if (!autoAttach) {
           pillState = 'paused';
           sideLabel = '自动吸附已暂停';
-          heading = '自动吸附已暂停';
-          sub = '独立窗口仍可正常查看；开启后自动挂载 T3 Code';
-          t3PrimaryBtn.style.display = 'inline-flex';
-          t3PrimaryBtn.className = 'pt-btn pt-btn-accent';
-          t3PrimaryBtn.textContent = '开启自动吸附';
-          t3PrimaryBtn.dataset.mode = 'enable-attach';
         } else if (cdp.connected) {
-          const n = Math.max(1, Number(cdp.attachedTargets || 1));
           pillState = 'attached';
           sideLabel = '已吸附 T3 Code (:' + (cdp.devToolsPort || '-') + ')';
-          heading = '已吸附 T3 Code（' + n + ' 个窗口）';
-          sub = '调试端口 :' + (cdp.devToolsPort || '-') + ' · 状态栏与悬浮卡运行中';
-          t3PrimaryBtn.style.display = 'none';
-          t3PrimaryBtn.dataset.mode = 'attached';
-        } else if (hostState.t3UiRunning) {
+        } else if (isT3Running) {
           pillState = 'needs-restart';
           sideLabel = 'T3 Code 未开调试端口';
-          heading = 'T3 Code 运行中，未开启调试端口';
-          sub = '点击重启 T3 Code 并自动吸附（会话不会丢失）';
-          t3PrimaryBtn.style.display = 'inline-flex';
-          t3PrimaryBtn.className = 'pt-btn pt-btn-warn';
-          t3PrimaryBtn.textContent = '重启并吸附';
-          t3PrimaryBtn.dataset.mode = 'relaunch';
-        } else {
-          t3PrimaryBtn.style.display = 'inline-flex';
-          t3PrimaryBtn.className = 'pt-btn pt-btn-accent';
-          t3PrimaryBtn.textContent = '启动 T3 Code';
-          t3PrimaryBtn.dataset.mode = 'launch';
         }
 
-        sideAttachPill.setAttribute('data-state', pillState);
-        sideAttachText.textContent = sideLabel;
-        liveAttachHeading.textContent = heading;
-        liveAttachSub.textContent = sub;
-        if (liveAttachDot) {
-          liveAttachDot.style.background = pillState === 'attached'
-            ? 'var(--pt-success, #22c55e)'
-            : pillState === 'needs-restart'
-              ? 'var(--pt-warning, #f59e0b)'
-              : pillState === 'waiting'
-                ? 'var(--pt-accent, #6366f1)'
-                : 'var(--pt-muted, #9ca3af)';
+        if (sideAttachPill) sideAttachPill.setAttribute('data-state', pillState);
+        if (sideAttachText) sideAttachText.textContent = sideLabel;
+
+        if (sideT3LaunchBtn && sideT3LaunchText) {
+          let launchMode = 'launch';
+          let launchText = '启动 T3 Code';
+          let launchTitle = '以吸附模式启动 T3 Code';
+          let launchIcon = '<path d="M4.25 3.1a.75.75 0 0 1 1.13-.65l7.5 4.9a.75.75 0 0 1 0 1.3l-7.5 4.9A.75.75 0 0 1 4.25 12.9V3.1z"/>';
+          if (cdp.connected || (!autoAttach && isT3Running)) {
+            launchMode = 'focus';
+            launchText = '打开 T3 Code';
+            launchTitle = '切换并置顶 T3 Code 窗口';
+            launchIcon = '<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M6.5 3.5h6v6M12.5 3.5l-6.5 6.5M9.5 12.5h-5a1 1 0 0 1-1-1v-5"/>';
+          } else if (isT3Running) {
+            launchMode = 'relaunch';
+            launchText = '重启并吸附';
+            launchTitle = '优雅重启 T3 Code 并开启调试端口以自动吸附';
+            launchIcon = '<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M13 8a5 5 0 1 1-1.46-3.54L13 6M13 3v3h-3"/>';
+          }
+          sideT3LaunchBtn.dataset.mode = launchMode;
+          sideT3LaunchBtn.disabled = t3LaunchBusy;
+          sideT3LaunchBtn.title = launchTitle;
+          sideT3LaunchText.textContent = t3LaunchBusy ? '处理中...' : launchText;
+          if (sideT3LaunchIc) sideT3LaunchIc.innerHTML = launchIcon;
         }
+
         renderAppUpdateUi(statusData?.appUpdate, cfg.appUpdates);
-        const privacyGuardSlot = document.getElementById('settings-privacy-guard-slot');
-        if (privacyGuardSlot) {
-          privacyGuardSlot.innerHTML = renderPrivacyGuardCardHtml(statusData, cfg, { embedded: false });
-        }
-        const remoteBridgeSlot = document.getElementById('settings-remote-bridge-slot');
-        if (remoteBridgeSlot) {
-          const activeEl = document.activeElement;
-          const editingBridgeInput = Boolean(
-            remoteBridgeUi.serverDirty ||
-            (activeEl && remoteBridgeSlot.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT')) ||
-            remoteBridgeSlot.querySelector('[data-bridge-pairing-input]')?.value?.trim()
-          );
-          if (!editingBridgeInput) {
-            remoteBridgeSlot.innerHTML = renderRemoteBridgeCardHtml(statusData, cfg, remoteBridgeUi, { embedded: false });
-          }
-        }
-        const multiSyncSlot = document.getElementById('settings-multi-machine-sync-slot');
-        if (multiSyncSlot) {
-          const activeEl = document.activeElement;
-          const editingSyncInput = activeEl && multiSyncSlot.contains(activeEl) && activeEl.tagName === 'INPUT' && activeEl.type === 'text';
-          if (!editingSyncInput) {
-            multiSyncSlot.innerHTML = renderMultiMachineSyncCardHtml(statusData, cfg);
-          }
-        }
+        renderSettingsView({ force: forceSettings });
       }
 
       function formatUpdateBytes(bytes) {
@@ -1152,18 +925,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         if (fastUpdatePollTimer) { clearTimeout(fastUpdatePollTimer); fastUpdatePollTimer = null; }
       });
 
-      function renderAppUpdateUi(upd, updCfg) {
-        const autoCheckEl = document.querySelector('[data-app-update-setting="autoCheck"]');
-        const intervalEl = document.querySelector('[data-app-update-setting="checkIntervalMinutes"]');
-        const autoCheckEnabled = updCfg ? updCfg.autoCheck !== false : (upd ? upd.autoCheck !== false : true);
-        if (autoCheckEl && !pendingSettings.has('appUpdates.autoCheck')) {
-          autoCheckEl.checked = autoCheckEnabled;
-        }
-        if (intervalEl && !pendingSettings.has('appUpdates.checkIntervalMinutes')) {
-          const rawMins = Number(updCfg?.checkIntervalMinutes ?? upd?.checkIntervalMinutes ?? 60);
-          intervalEl.value = String([30, 60, 360, 1440].includes(rawMins) ? rawMins : 60);
-          intervalEl.disabled = !autoCheckEnabled;
-        }
+      function renderAppUpdateUi(upd) {
         syncFastUpdatePoll(upd);
         if (!upd) return;
 
@@ -1174,7 +936,6 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
 
         const hasNew = Boolean(upd.hasUpdate && upd.latestVersion);
         const busy = upd.status === 'downloading' || upd.status === 'verifying' || upd.status === 'ready';
-        const modeLabel = upd.installMode === 'installed' ? '安装版' : upd.installMode === 'portable' ? '便携版' : '开发模式';
         const sizeHint = formatUpdateBytes(upd.downloadSize);
         const pct = Math.max(0, Math.min(100, Number(upd.progressPercent) || 0));
 
@@ -1182,7 +943,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           sideUpdateDotEl.classList.toggle('visible', hasNew && !upd.isSkipped);
         }
 
-        // 1. Top Update Banner
+        // Top Update Banner
         const showBanner = Boolean(
           busy || (hasNew && !upd.isSkipped && dismissedBannerVersion !== upd.latestVersion)
         );
@@ -1230,67 +991,6 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
               updateBannerDismissEl.style.display = '';
             }
           }
-        }
-
-        // 2. Settings Update Card
-        if (settingsUpdHeadEl) {
-          settingsUpdHeadEl.textContent = 'T3Tools v' + (upd.currentVersion || boot.version);
-        }
-        if (settingsUpdModeEl) {
-          settingsUpdModeEl.textContent = modeLabel + (upd.hasBundledNode ? ' · 内置 Node' : '');
-        }
-        if (settingsUpdSubEl) {
-          if (upd.status === 'checking') {
-            settingsUpdSubEl.textContent = '正在检查 GitHub Releases 最新版本...';
-          } else if (upd.status === 'downloading') {
-            settingsUpdSubEl.textContent = '正在下载 v' + upd.latestVersion + '：' + pct + '%' + (sizeHint ? ' / ' + sizeHint : '');
-          } else if (upd.status === 'verifying') {
-            settingsUpdSubEl.textContent = '下载完成，正在校验 SHA-256 哈希...';
-          } else if (upd.status === 'ready') {
-            settingsUpdSubEl.textContent = '更新包已就绪，托盘程序正在接管替换并重启...';
-          } else if (upd.status === 'error' && upd.lastError) {
-            settingsUpdSubEl.textContent = '更新状态异常：' + upd.lastError;
-          } else if (hasNew) {
-            settingsUpdSubEl.textContent =
-              '发现新版本 v' + upd.latestVersion +
-              (sizeHint ? '（' + (upd.packageKind === 'full' ? '完整包 ' : '轻量更新 ') + sizeHint + '）' : '') +
-              (upd.canAutoUpdate ? ' · 点击「立即更新」自动升级并重启' : ' · ' + (upd.cannotUpdateReason || '请前往 GitHub 下载'));
-          } else if (upd.checkedAtMs) {
-            const t = new Date(upd.checkedAtMs);
-            const hh = String(t.getHours()).padStart(2, '0');
-            const mm = String(t.getMinutes()).padStart(2, '0');
-            settingsUpdSubEl.textContent = '已是最新版本（上次检查 ' + hh + ':' + mm + '）';
-          } else {
-            settingsUpdSubEl.textContent = upd.canAutoUpdate
-              ? '已启用自动更新，点击「检查更新」可立即检测最新版本'
-              : (upd.cannotUpdateReason || '点击「检查更新」检测 GitHub Releases 最新版本');
-          }
-        }
-        if (settingsUpdProgEl) {
-          settingsUpdProgEl.style.display = busy ? 'block' : 'none';
-          if (busy) settingsUpdFillEl.style.width = (upd.status === 'verifying' ? 98 : upd.status === 'ready' ? 100 : pct) + '%';
-        }
-        if (settingsUpdNotesEl) {
-          if (hasNew && upd.releaseNotes) {
-            settingsUpdNotesEl.textContent = upd.releaseNotes;
-            settingsUpdNotesEl.style.display = 'block';
-          } else {
-            settingsUpdNotesEl.style.display = 'none';
-          }
-        }
-        if (settingsUpdInstallBtn) {
-          settingsUpdInstallBtn.style.display = hasNew ? 'inline-flex' : 'none';
-          settingsUpdInstallBtn.disabled = busy;
-          settingsUpdInstallBtn.textContent = busy
-            ? (upd.status === 'downloading' ? '下载中 ' + pct + '%' : '正在更新...')
-            : (upd.canAutoUpdate ? '立即更新到 v' + upd.latestVersion : '前往下载');
-        }
-        if (settingsUpdCheckBtn) {
-          settingsUpdCheckBtn.disabled = busy || upd.status === 'checking';
-          settingsUpdCheckBtn.textContent = upd.status === 'checking' ? '检查中...' : '检查更新';
-        }
-        if (settingsUpdReleaseBtn) {
-          settingsUpdReleaseBtn.style.display = hasNew ? 'inline-flex' : 'none';
         }
       }
 
@@ -1353,7 +1053,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         }
       }
 
-      function saveSetting(key, patch) {
+      function saveSetting(key, patch, { forceSettings = false } = {}) {
         const seq = ++settingsSeq;
         pendingSettings.set(key, seq);
         const write = saveQueue.then(async () => {
@@ -1369,7 +1069,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           } finally {
             if (pendingSettings.get(key) === seq) pendingSettings.delete(key);
             settingsSeq++;
-            renderShellStatus();
+            renderShellStatus({ forceSettings });
           }
         });
         saveQueue = write.catch(() => {});
@@ -1439,6 +1139,16 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
               Object.assign(state,{preset:'all',account:'all',machine:'all',day:'',errorCode:'all',errorModel:'',errorSession:''});
               fetchDash();
             }
+          } else if (msg.type === 't3ExePicked' && typeof msg.path === 'string' && msg.path.trim()) {
+            const picked = msg.path.trim();
+            const input = viewSettingsEl?.querySelector('[data-t3-exe-input]');
+            if (input) input.value = picked;
+            saveSetting('t3ExecutablePath', { t3ExecutablePath: picked }, { forceSettings: true }).then(ok => {
+              if (ok) {
+                fetchStatus({ fresh: true });
+                showToast('已保存 T3 Code 程序路径');
+              }
+            });
           } else if (msg.type === 'refresh') {
             fetchStatus();
             fetchDash();
@@ -1482,6 +1192,11 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
             return res.data;
           }})) return;
         } catch (err) { showToast(err.message); return; }
+        const settingsTabBtn = target.closest?.('[data-pt-settings-tab]');
+        if (settingsTabBtn) {
+          switchSettingsSection(settingsTabBtn.getAttribute('data-pt-settings-tab'));
+          return;
+        }
         const navBtn = target.closest?.('[data-view]');
         if (navBtn) {
           switchView(navBtn.getAttribute('data-view'));
@@ -1601,7 +1316,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           try { localStorage.setItem('t3tools.sideCollapsed', sideCollapsed ? '1' : '0'); } catch {}
           setTimeout(() => {
             positionSegsThumb(viewDataHeadEl, { animate: false });
-            positionSegsThumb(settingsThemeSegsEl, { animate: false });
+            syncSettingsThemeSegs({ animate: false });
           }, 200);
           return;
         }
@@ -1833,11 +1548,23 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           openReleaseUrl(statusData?.appUpdate?.releaseUrl);
           return;
         }
+        if (act === 'check-runtime-updates') {
+          showToast('正在检查运行环境更新...');
+          const res = await postApi('/api/runtime-updates/check', {}).catch(() => null);
+          if (res?.ok && res.data) {
+            statusData = { ...(statusData || {}), runtimeUpdates: res.data };
+            renderShellStatus({ forceSettings: true });
+            showToast(res.data.hasUpdates ? ('发现 ' + res.data.updateCount + ' 个运行环境可更新') : '当前运行环境已是最新版本');
+          } else {
+            showToast(res?.error || '检查运行环境更新失败');
+          }
+          return;
+        }
         if (act === 'open-errors') {
           Object.assign(state,{errorSession:'',preset:'all',errorModel:'',errorCode:'all',day:'',account:'all'});
           await open('models'); return;
         }
-        if (act === 'goto-settings') { switchView('settings'); return; }
+        if (act === 'goto-settings' || act === 'goto-update-settings') { switchView('settings', { settingsSection: 'system' }); return; }
         if (act === 'hide-to-tray') { postHostMessage({ action: 'hideToTray' }); return; }
         if (act === 'open-external') { postHostMessage({ action: 'openExternal' }); return; }
         if (act === 'exit-app') { postHostMessage({ action: 'exitApp' }); return; }
@@ -1863,24 +1590,102 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           }
           return;
         }
+        if (act === 'pick-t3-exe') {
+          postHostMessage({ action: 'pickT3Executable' });
+          return;
+        }
+        if (act === 'save-t3-exe') {
+          const input = viewSettingsEl?.querySelector('[data-t3-exe-input]');
+          const val = String(input?.value || '').trim();
+          if (await saveSetting('t3ExecutablePath', { t3ExecutablePath: val }, { forceSettings: true })) {
+            await fetchStatus({ fresh: true });
+            showToast(val ? 'T3 Code 路径已保存' : '已恢复自动检测 T3 Code 路径');
+          }
+          return;
+        }
+        if (act === 'clear-t3-exe') {
+          if (await saveSetting('t3ExecutablePath', { t3ExecutablePath: '' }, { forceSettings: true })) {
+            await fetchStatus({ fresh: true });
+            showToast('已恢复自动检测 T3 Code 路径');
+          }
+          return;
+        }
         if (act === 't3-primary') {
-          const mode = t3PrimaryBtn?.dataset?.mode;
+          const primaryBtn = target.closest?.('[data-pt-action="t3-primary"]');
+          const mode = primaryBtn?.dataset?.mode;
           if (mode === 'enable-attach') {
             await postApi('/api/cdp/toggle', { enabled: true }).catch(() => {});
             await fetchStatus();
             showToast('已开启自动吸附');
-          } else if (mode === 'relaunch') {
+            return;
+          }
+          if (mode === 'focus') {
+            if (hasWebViewBridge) {
+              postHostMessage({ action: 'focusT3Window' });
+              return;
+            }
+            if (t3LaunchBusy) return;
+            t3LaunchBusy = true;
+            renderShellStatus();
+            try {
+              const res = await postApi('/api/t3/launch', {}).catch(() => null);
+              if (res?.ok) {
+                showToast(res.data?.action === 'focused' ? '已切换到 T3 Code' : '已启动 T3 Code');
+              } else {
+                showToast(res?.error || '打开 T3 Code 失败');
+              }
+            } finally {
+              t3LaunchBusy = false;
+              renderShellStatus();
+            }
+            return;
+          }
+          if (mode === 'relaunch') {
             if (hasWebViewBridge) {
               postHostMessage({ action: 'confirmRelaunchT3' });
             } else if (confirm('将优雅重启 T3 Code 并自动吸附，是否继续？')) {
+              if (t3LaunchBusy) return;
+              t3LaunchBusy = true;
+              renderShellStatus();
               showToast('正在重启 T3 Code 并吸附...');
-              await postApi('/api/t3/relaunch', {}).catch(() => {});
-              setTimeout(fetchStatus, 2500);
+              try {
+                const res = await postApi('/api/t3/relaunch', {}).catch(() => null);
+                if (!res?.ok) showToast(res?.error || '重启 T3 Code 失败');
+                else setTimeout(() => { fetchStatus({ fresh: true }); }, 2500);
+              } finally {
+                t3LaunchBusy = false;
+                renderShellStatus();
+              }
             }
-          } else if (mode === 'launch') {
+            return;
+          }
+          if (mode === 'launch') {
+            if (t3LaunchBusy) return;
+            t3LaunchBusy = true;
+            renderShellStatus();
             showToast('正在以吸附模式启动 T3 Code...');
-            await postApi('/api/t3/launch', {}).catch(() => {});
-            setTimeout(fetchStatus, 2500);
+            try {
+              const res = await postApi('/api/t3/launch', {}).catch(() => null);
+              if (res?.ok) {
+                showToast(res.data?.action === 'focused' ? '已切换到 T3 Code' : '已启动 T3 Code，正在等待自动吸附...');
+                setTimeout(() => { fetchStatus({ fresh: true }); }, 1200);
+                setTimeout(() => { fetchStatus({ fresh: true }); }, 2800);
+              } else if (res?.code === 'needs_restart') {
+                if (hasWebViewBridge) {
+                  postHostMessage({ action: 'confirmRelaunchT3' });
+                } else if (confirm('检测到 T3 Code 正在运行但未开启调试端口，是否优雅重启并吸附？')) {
+                  showToast('正在重启 T3 Code 并吸附...');
+                  const r2 = await postApi('/api/t3/relaunch', {}).catch(() => null);
+                  if (!r2?.ok) showToast(r2?.error || '重启 T3 Code 失败');
+                  else setTimeout(() => { fetchStatus({ fresh: true }); }, 2500);
+                }
+              } else {
+                showToast(res?.error || '启动 T3 Code 失败');
+              }
+            } finally {
+              t3LaunchBusy = false;
+              renderShellStatus();
+            }
           }
           return;
         }
@@ -1969,7 +1774,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           const key = e.target.dataset.alertSetting;
           const value = e.target.type === 'number' ? e.target.valueAsNumber * (key.endsWith('Ms') ? 1000 : 1)
             : key === 'mode' ? e.target.value : e.target.checked;
-          const saved = await saveSetting('alert.' + key, { alertConfig: { [key]: value } });
+          const saved = await saveSetting('alert.' + key, { alertConfig: { [key]: value } }, { forceSettings: key === 'enabled' || key === 'mode' });
           if (saved) showToast('设置已保存');
           else if (e.target.type === 'number' && statusData?.settings?.alertConfig) {
             e.target.value = statusData.settings.alertConfig[key] / (key.endsWith('Ms') ? 1000 : 1);
@@ -2046,7 +1851,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         if (e.target.dataset.appUpdateSetting) {
           const key = e.target.dataset.appUpdateSetting;
           const value = key === 'checkIntervalMinutes' ? Number(e.target.value) : Boolean(e.target.checked);
-          if (await saveSetting('appUpdates.' + key, { appUpdates: { [key]: value } })) {
+          if (await saveSetting('appUpdates.' + key, { appUpdates: { [key]: value } }, { forceSettings: key === 'autoCheck' })) {
             showToast('设置已保存');
             fetchStatus();
           }
@@ -2056,7 +1861,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         if (settingEl) {
           const key = settingEl.getAttribute('data-pt-setting');
           const val = settingEl.type === 'checkbox' ? Boolean(settingEl.checked) : settingEl.value;
-          if (await saveSetting(key, { [key]: val })) showToast('设置已保存');
+          if (await saveSetting(key, { [key]: val }, { forceSettings: key === 'showOverviewCard' || key === 'autoAttachT3' })) showToast('设置已保存');
           return;
         }
         const hostSettingEl = e.target.closest?.('[data-pt-host-setting="launchOnStartup"]');
@@ -2137,9 +1942,16 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         }
       });
 
+      document.body.addEventListener('toggle', e => {
+        const key = e.target?.getAttribute?.('data-pt-details-key');
+        if (!key) return;
+        if (e.target.open) openSettingsDetails.add(key);
+        else openSettingsDetails.delete(key);
+      }, true);
+
       window.addEventListener('resize', () => {
         positionSegsThumb(viewDataHeadEl, { animate: false });
-        positionSegsThumb(settingsThemeSegsEl, { animate: false });
+        syncSettingsThemeSegs({ animate: false });
       });
 
       // Boot

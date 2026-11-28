@@ -13,7 +13,8 @@ import {
   extractExtraArgsFromWrapper,
   patchT3Launchers,
   patchT3ShortcutsDebugArg,
-  restoreT3Launchers
+  restoreT3Launchers,
+  resolveT3ExecutableInfo
 } from '../src/host/windows-launcher.mjs';
 import { startDaemon, probeRunningDaemon } from '../src/host/daemon.mjs';
 import { isT3CodePageTarget, createCdpHost, CDP_BRIDGE_BINDING } from '../src/host/cdp-host.mjs';
@@ -497,5 +498,171 @@ test('CDP stop has one total deadline for multiple hung target evaluations', asy
   } finally {
     hanging.resolve({ result: { value: true } });
     await poll;
+  }
+});
+
+test('resolveT3ExecutableInfo follows priority: custom path -> installDir -> t3.cmd CLI script -> launcher backup', () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3tools-exe-'));
+  try {
+    const t3Root = join(dir, '.t3');
+    const customExe = join(dir, 'custom', 'T3 Code.exe');
+    const installDir = join(dir, 'Programs', 't3code');
+    const installExe = join(installDir, 'T3 Code (Nightly).exe');
+    const cliExe = join(dir, 'from-cli', 'T3 Code (Nightly).exe');
+    const backupExe = join(dir, 'from-backup', 'T3 Code.exe');
+    const backupPath = join(dir, 'launcher-backup.json');
+
+    mkdirSync(join(dir, 'custom'), { recursive: true });
+    mkdirSync(installDir, { recursive: true });
+    mkdirSync(join(dir, 'from-cli'), { recursive: true });
+    mkdirSync(join(dir, 'from-backup'), { recursive: true });
+    mkdirSync(join(t3Root, 'bin'), { recursive: true });
+
+    writeFileSync(backupExe, 'MZ');
+    writeFileSync(backupPath, JSON.stringify({ format: 3, managed: { 'a.lnk': { mode: 'wrapper', originalTarget: backupExe } } }));
+
+    // 1. Backup fallback when nothing else exists
+    const rBackup = resolveT3ExecutableInfo({ t3InstallDir: join(dir, 'missing'), t3Root, launcherBackupPath: backupPath });
+    assert.equal(rBackup.source, 'backup');
+    assert.equal(rBackup.executablePath, backupExe);
+
+    // 2. t3.cmd CLI script takes precedence over backup
+    writeFileSync(cliExe, 'MZ');
+    writeFileSync(join(t3Root, 'bin', 't3.cmd'), `@echo off\r\n"${cliExe}" "server.asar" %*\r\n`);
+    const rCli = resolveT3ExecutableInfo({ t3InstallDir: join(dir, 'missing'), t3Root, launcherBackupPath: backupPath });
+    assert.equal(rCli.source, 'cliScript');
+    assert.equal(rCli.executablePath, cliExe);
+
+    // 3. Install dir takes precedence over CLI script
+    writeFileSync(installExe, 'MZ');
+    const rInstall = resolveT3ExecutableInfo({ t3InstallDir: installDir, t3Root, launcherBackupPath: backupPath });
+    assert.equal(rInstall.source, 'installDir');
+    assert.equal(rInstall.executablePath, installExe);
+
+    // 4. Valid custom path takes highest priority; invalid custom falls back and marks customValid=false
+    writeFileSync(customExe, 'MZ');
+    const rCustom = resolveT3ExecutableInfo({ t3InstallDir: installDir, t3Root, launcherBackupPath: backupPath }, { customExePath: `"${customExe}"` });
+    assert.equal(rCustom.source, 'custom');
+    assert.equal(rCustom.executablePath, customExe);
+    assert.equal(rCustom.customValid, true);
+
+    const rInvalid = resolveT3ExecutableInfo({ t3InstallDir: installDir, t3Root, launcherBackupPath: backupPath }, { customExePath: join(dir, 'nope.exe') });
+    assert.equal(rInvalid.source, 'installDir');
+    assert.equal(rInvalid.executablePath, installExe);
+    assert.equal(rInvalid.customValid, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('POST /api/t3/launch handles cold start, dedup concurrency, running without debug flag, focus existing, and custom exe settings', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3tools-launchapi-'));
+  let daemon;
+  const customToken = 'b'.repeat(48);
+  let procState = { ok: true, running: false, hasDebugFlag: false, mainPid: null, exePath: '' };
+  let launchCount = 0;
+  let focusCount = 0;
+  let lastLaunchCustomExe = '';
+  const launchGate = Promise.withResolvers();
+  let holdFirstLaunch = true;
+
+  try {
+    const customExe = join(dir, 'T3 Code.exe');
+    writeFileSync(customExe, 'MZ');
+
+    daemon = await startDaemon({
+      pathOverrides: { t3Root: join(dir, '.t3'), codexSessionsDir: join(dir, '.codex'), pluginDataDir: dir, home: dir, appData: dir, localAppData: dir, t3InstallDir: join(dir, 'none') },
+      portOverride: 0,
+      authTokenOverride: customToken,
+      enableCdp: false,
+      enableRemoteUpdateCheck: false,
+      inspectT3ProcessImpl: async () => procState,
+      focusT3WindowImpl: async () => {
+        focusCount++;
+        return { ok: true, focused: true, pid: 9001 };
+      },
+      launchT3Impl: async (_paths, _args, opts) => {
+        launchCount++;
+        lastLaunchCustomExe = opts?.customExePath || '';
+        if (holdFirstLaunch) {
+          holdFirstLaunch = false;
+          await launchGate.promise;
+        }
+        return { ok: true, exe: customExe, pid: 8888, args: ['--remote-debugging-port=0'] };
+      }
+    });
+
+    // Reject non-.exe custom path
+    const badSet = await fetch(`${daemon.url}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-T3Tools-Token': customToken },
+      body: JSON.stringify({ t3ExecutablePath: 'C:\\Temp\\not-exe.bat' })
+    });
+    assert.equal(badSet.status, 400);
+
+    // Save valid custom .exe path and check /api/status exposes t3App
+    const goodSet = await fetch(`${daemon.url}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-T3Tools-Token': customToken },
+      body: JSON.stringify({ t3ExecutablePath: customExe })
+    });
+    assert.equal(goodSet.status, 200);
+
+    const stRes = await fetch(`${daemon.url}/api/status`);
+    const stJson = await stRes.json();
+    assert.equal(stJson.data.t3App.installed, true);
+    assert.equal(stJson.data.t3App.source, 'custom');
+    assert.equal(stJson.data.t3App.executablePath, customExe);
+
+    // Concurrent /api/t3/launch calls share the same in-flight promise (deduplicated)
+    const p1 = fetch(`${daemon.url}/api/t3/launch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-T3Tools-Token': customToken },
+      body: '{}'
+    });
+    const p2 = fetch(`${daemon.url}/api/t3/launch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-T3Tools-Token': customToken },
+      body: '{}'
+    });
+    await new Promise(r => setTimeout(r, 30));
+    launchGate.resolve();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    const j1 = await r1.json();
+    assert.equal(j1.data.action, 'launched');
+    assert.equal(launchCount, 1);
+    assert.equal(lastLaunchCustomExe, customExe);
+
+    // Running WITHOUT debug flag returns 400 + code=needs_restart (Windows only)
+    if (process.platform === 'win32') {
+      procState = { ok: true, running: true, hasDebugFlag: false, mainPid: 7777, exePath: customExe };
+      const rNeeds = await fetch(`${daemon.url}/api/t3/launch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-T3Tools-Token': customToken },
+        body: '{}'
+      });
+      assert.equal(rNeeds.status, 400);
+      const jNeeds = await rNeeds.json();
+      assert.equal(jNeeds.code, 'needs_restart');
+
+      // Running WITH debug flag focuses existing window instead of spawning a second instance
+      procState = { ok: true, running: true, hasDebugFlag: true, mainPid: 9001, exePath: customExe };
+      const rFocus = await fetch(`${daemon.url}/api/t3/launch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-T3Tools-Token': customToken },
+        body: '{}'
+      });
+      assert.equal(rFocus.status, 200);
+      const jFocus = await rFocus.json();
+      assert.equal(jFocus.data.action, 'focused');
+      assert.equal(focusCount, 1);
+      assert.equal(launchCount, 1);
+    }
+  } finally {
+    launchGate.resolve();
+    await daemon?.stop();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
