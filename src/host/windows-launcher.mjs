@@ -727,7 +727,7 @@ export function isT3ProcessRunning({ runner = spawnSync } = {}) {
   }
 }
 
-export async function launchT3WithDebugPort(paths, extraArgs = [], { env = undefined, customExePath = '' } = {}) {
+export async function launchT3WithDebugPort(paths, extraArgs = [], { env = undefined, customExePath = '', spawnImpl = spawn } = {}) {
   const info = resolveT3ExecutableInfo(paths, { customExePath });
   const exe = info.executablePath;
   if (!exe) {
@@ -739,9 +739,17 @@ export async function launchT3WithDebugPort(paths, extraArgs = [], { env = undef
   const cleanArgs = Array.isArray(extraArgs) ? extraArgs.filter(a => typeof a === 'string') : [];
   const hasFlag = cleanArgs.some(a => DEBUG_TOKEN.test(a));
   const finalArgs = hasFlag ? cleanArgs : [DEBUG_FLAG, ...cleanArgs];
-  const spawnOpts = { detached: true, stdio: 'ignore', windowsHide: false };
-  if (env && typeof env === 'object') spawnOpts.env = env;
-  const child = spawn(exe, finalArgs, spawnOpts);
+  const launchEnv = { ...(env && typeof env === 'object' ? env : process.env) };
+  delete launchEnv.T3TOOLS_AUTH_TOKEN;
+  delete launchEnv.T3TOOLS_TRAY_EXE;
+  const spawnOpts = {
+    cwd: dirname(exe),
+    env: launchEnv,
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: false
+  };
+  const child = spawnImpl(exe, finalArgs, spawnOpts);
   try {
     await new Promise((resolve, reject) => {
       child.once('error', reject);

@@ -301,12 +301,13 @@ export function createAppUpdater({
 
   const justUpdated = consumeJsonMarker(justUpdatedPath);
   const previousSwapError = consumeJsonMarker(lastUpdateErrorPath);
+  let pendingRollbackError = previousSwapError?.error ? `上次更新回滚：${previousSwapError.error}` : '';
   if (installCtx.canAutoUpdate) {
     cleanupStalePendingUpdate(installCtx.installDir, currentVersion);
   }
 
   const state = {
-    status: previousSwapError?.error ? 'error' : 'idle',
+    status: pendingRollbackError ? 'error' : 'idle',
     hasUpdate: false,
     latestVersion: null,
     publishedAt: null,
@@ -322,7 +323,7 @@ export function createAppUpdater({
     applyRequestedAtMs: null,
     checkedAtMs: null,
     lastAttemptAtMs: 0,
-    lastError: previousSwapError?.error ? `上次更新回滚：${previousSwapError.error}` : ''
+    lastError: pendingRollbackError
   };
 
   let inFlightCheck = null;
@@ -417,7 +418,7 @@ export function createAppUpdater({
     };
   }
 
-  async function checkForUpdates({ force = false } = {}) {
+  async function checkForUpdates({ force = false, preserveRollbackError = !force } = {}) {
     if (inFlightCheck) return inFlightCheck;
     if (typeof fetchImpl !== 'function') {
       state.status = 'error';
@@ -427,16 +428,25 @@ export function createAppUpdater({
 
     const now = Date.now();
     if (!force && state.lastAttemptAtMs > 0) {
-      const waitMs = state.lastError ? errorBackoffMs : getEffectiveCheckIntervalMs();
+      const waitMs = (state.lastError && !pendingRollbackError) ? errorBackoffMs : getEffectiveCheckIntervalMs();
       if (now - state.lastAttemptAtMs < waitMs) {
         return getStatus();
       }
     }
 
+    if (!preserveRollbackError) {
+      pendingRollbackError = '';
+    }
+
     const busyInstall = ['downloading', 'verifying', 'ready', 'applying'].includes(state.status);
     if (!busyInstall) {
-      state.status = 'checking';
-      state.lastError = '';
+      if (pendingRollbackError) {
+        state.status = 'error';
+        state.lastError = pendingRollbackError;
+      } else {
+        state.status = 'checking';
+        state.lastError = '';
+      }
     }
     state.lastAttemptAtMs = now;
 
@@ -481,23 +491,30 @@ export function createAppUpdater({
         const stillBusy = ['downloading', 'verifying', 'ready', 'applying'].includes(state.status);
         if (!stillBusy) {
           state.selectedPackage = pkg;
-          state.lastError = '';
-          state.status = hasUpdate ? 'available' : 'up-to-date';
           if (!hasUpdate) {
+            pendingRollbackError = '';
+            state.lastError = '';
+            state.status = 'up-to-date';
             state.downloadedBytes = 0;
             state.progressPercent = 0;
             state.stagedZipPath = '';
             state.stagedSha256 = '';
             state.stagedVersion = '';
             state.applyRequestedAtMs = null;
+          } else if (pendingRollbackError) {
+            state.lastError = pendingRollbackError;
+            state.status = 'error';
+          } else {
+            state.lastError = '';
+            state.status = 'available';
           }
         }
       } catch (err) {
         state.checkedAtMs = Date.now();
-        state.lastError = err?.message || '检查更新失败';
+        state.lastError = pendingRollbackError || err?.message || '检查更新失败';
         const stillBusy = ['downloading', 'verifying', 'ready', 'applying'].includes(state.status);
         if (!stillBusy) {
-          state.status = state.hasUpdate ? 'available' : 'error';
+          state.status = (state.hasUpdate && !pendingRollbackError) ? 'available' : 'error';
         }
       } finally {
         inFlightCheck = null;
@@ -710,6 +727,7 @@ export function createAppUpdater({
 
         const targetVersion = state.latestVersion;
         const pkg = state.selectedPackage;
+        pendingRollbackError = '';
         if (readUpdateSettings().skippedVersion) {
           try { settings?.update?.({ appUpdates: { skippedVersion: '' } }); } catch {}
         }
@@ -736,6 +754,11 @@ export function createAppUpdater({
   }
 
   function skipVersion(version = '') {
+    pendingRollbackError = '';
+    if (state.status === 'error' && state.hasUpdate) {
+      state.status = 'available';
+      state.lastError = '';
+    }
     const clean = String(version || state.latestVersion || '').trim().replace(/^v/i, '');
     if (settings?.update) {
       settings.update({ appUpdates: { skippedVersion: clean } });
@@ -760,7 +783,7 @@ export function createAppUpdater({
       : freshAfterMs;
     const stale = state.lastAttemptAtMs === 0 || (Date.now() - state.lastAttemptAtMs >= threshold);
     if (!stale) return false;
-    checkForUpdates({ force: true }).catch(() => {});
+    checkForUpdates({ force: true, preserveRollbackError: true }).catch(() => {});
     return true;
   }
 

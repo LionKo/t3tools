@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import vm from 'node:vm';
 import { createSettingsStore } from '../src/core/settings.mjs';
 import {
@@ -13,6 +14,7 @@ import {
   isAllowedUpdateUrl,
   selectUpdatePackage
 } from '../src/host/app-updater.mjs';
+import { launchT3WithDebugPort } from '../src/host/windows-launcher.mjs';
 import { compareSemver } from '../src/adapters/runtime-updates.mjs';
 import { startDaemon } from '../src/host/daemon.mjs';
 import { buildFallbackHtml } from '../src/ui/fallback-page.mjs';
@@ -439,7 +441,30 @@ test('compiled T3Tools.exe --apply-update performs atomic delta swap, preserves 
     assert.notEqual(wrongVer.status, 0);
     assert.match(readFileSync(join(installDir, 'app', 'bin', 't3tools.mjs'), 'utf8'), /v0\.1\.0/);
 
-    // 3. Valid SHA-256 + matching version performs atomic swap, preserves runtime/node.exe and portable installMode, cleans _staging & _update_tx.json
+    // 3. Locked app directory fails cleanly, records exact src -> dst path in last-update-error.json, and rolls back
+    const locker = spawn('powershell.exe', ['-NoProfile', '-Command', 'Start-Sleep -Seconds 15'], {
+      cwd: join(installDir, 'app'),
+      windowsHide: true,
+      stdio: 'ignore'
+    });
+    try {
+      // Give PowerShell a moment to acquire the CWD handle on installDir/app
+      spawnSync('powershell.exe', ['-NoProfile', '-Command', 'Start-Sleep -Milliseconds 400'], { windowsHide: true });
+      const lockedSwap = spawnSync(
+        updaterCopy,
+        ['--apply-update', '--pid', '0', '--zip', zipPath, '--sha256', validSha, '--dst', installDir, '--from-version', '0.1.0', '--to-version', '0.2.0', '--no-relaunch'],
+        { encoding: 'utf8', windowsHide: true, env: { ...process.env, T3TOOLS_DIR: dataDir } }
+      );
+      assert.notEqual(lockedSwap.status, 0);
+      assert.match(readFileSync(join(installDir, 'app', 'bin', 't3tools.mjs'), 'utf8'), /v0\.1\.0/);
+      const lockErrJson = JSON.parse(readFileSync(join(dataDir, 'last-update-error.json'), 'utf8'));
+      assert.match(lockErrJson.error, /无法移动 .*app -> .*app\.bak/);
+    } finally {
+      try { locker.kill('SIGKILL'); } catch {}
+      spawnSync('powershell.exe', ['-NoProfile', '-Command', 'Start-Sleep -Milliseconds 300'], { windowsHide: true });
+    }
+
+    // 4. Valid SHA-256 + matching version performs atomic swap, preserves runtime/node.exe and portable installMode, cleans _staging & _update_tx.json
     const okSwap = spawnSync(
       updaterCopy,
       ['--apply-update', '--pid', '0', '--zip', zipPath, '--sha256', validSha, '--dst', installDir, '--from-version', '0.1.0', '--to-version', '0.2.0', '--no-relaunch'],
@@ -664,6 +689,142 @@ test('Magpie-style updater supports configurable checkIntervalMinutes, 5-min fre
     } finally {
       await daemon.stop('test done');
     }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('rollback errors survive background/freshness checks until manual recheck or retry, and launcher/tray avoid locking installDir/app via CWD', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 't3tools-upd-rollback-'));
+  try {
+    const relRoot = join(tmp, 'T3Tools');
+    const appRoot = makeFakeReleaseDir(relRoot, { installMode: 'installed' });
+    const dataDir = join(tmp, '.t3tools');
+    mkdirSync(dataDir, { recursive: true });
+    const settings = createSettingsStore(join(dataDir, 'settings.json'));
+
+    const zipBytes = Buffer.from('PK\x03\x04rollback-retry-zip');
+    const validSha = sha256Hex(zipBytes);
+    let remoteVer = '0.1.14';
+    const fakeFetch = async url => {
+      if (url.endsWith('/latest.json')) {
+        return {
+          ok: true,
+          status: 200,
+          url,
+          json: async () => ({
+            version: remoteVer,
+            publishedAt: '2026-11-29T14:51:35Z',
+            minNodeVersion: '22.13.0',
+            notes: '- release',
+            appPackage: {
+              url: `https://github.com/LionKo/t3tools/releases/download/v${remoteVer}/T3Tools-v${remoteVer}-app.zip`,
+              sha256: validSha,
+              size: zipBytes.length
+            }
+          })
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        url: `https://objects.githubusercontent.com/t3tools/T3Tools-v${remoteVer}-app.zip`,
+        headers: new Headers({ 'content-length': String(zipBytes.length) }),
+        arrayBuffer: async () => zipBytes.buffer.slice(zipBytes.byteOffset, zipBytes.byteOffset + zipBytes.byteLength)
+      };
+    };
+
+    // Seed rollback marker as written by NativeAppUpdater on swap failure
+    writeFileSync(join(dataDir, 'last-update-error.json'), JSON.stringify({
+      error: '无法移动 D:\\T3Tools\\app -> D:\\T3Tools\\app.bak：另一个进程正在使用此文件',
+      at: '2026-11-29T14:57:27Z'
+    }), 'utf8');
+
+    const updater = createAppUpdater({
+      currentVersion: '0.1.13',
+      settings,
+      paths: { pluginDataDir: dataDir },
+      appRoot,
+      fetchImpl: fakeFetch,
+      enableBackgroundCheck: false,
+      freshAfterMs: 0,
+      nodeVersion: '22.16.0'
+    });
+
+    assert.equal(updater.getStatus().status, 'error');
+    assert.match(updater.getStatus().lastError, /上次更新回滚：无法移动/);
+
+    // Background check (force: false) must populate hasUpdate/latestVersion WITHOUT wiping rollback error
+    const bgChecked = await updater.checkForUpdates({ force: false });
+    assert.equal(bgChecked.hasUpdate, true);
+    assert.equal(bgChecked.latestVersion, '0.1.14');
+    assert.equal(bgChecked.status, 'error');
+    assert.match(bgChecked.lastError, /上次更新回滚：无法移动/);
+
+    // Freshness check triggered by opening dashboard (?fresh=1) must also preserve rollback error
+    assert.equal(updater.refreshIfStale(), true);
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(updater.getStatus().status, 'error');
+    assert.match(updater.getStatus().lastError, /上次更新回滚：无法移动/);
+
+    // Manual forced check clears the old rollback error and transitions to available
+    const manualChecked = await updater.checkForUpdates({ force: true });
+    assert.equal(manualChecked.status, 'available');
+    assert.equal(manualChecked.lastError, '');
+
+    // If user already upgraded to latest version, background check clears rollback error to up-to-date
+    writeFileSync(join(dataDir, 'last-update-error.json'), JSON.stringify({
+      error: 'stale rollback',
+      at: '2026-11-29T14:57:27Z'
+    }), 'utf8');
+    const upgradedUpdater = createAppUpdater({
+      currentVersion: '0.1.14',
+      settings,
+      paths: { pluginDataDir: dataDir },
+      appRoot,
+      fetchImpl: fakeFetch,
+      enableBackgroundCheck: false,
+      nodeVersion: '22.16.0'
+    });
+    const upToDate = await upgradedUpdater.checkForUpdates({ force: false });
+    assert.equal(upToDate.hasUpdate, false);
+    assert.equal(upToDate.status, 'up-to-date');
+    assert.equal(upToDate.lastError, '');
+
+    // launchT3WithDebugPort must spawn T3 Code with cwd = dirname(exe), never inheriting T3Tools appRoot
+    const fakeT3Dir = join(tmp, 'Programs', 't3code');
+    mkdirSync(fakeT3Dir, { recursive: true });
+    const fakeT3Exe = join(fakeT3Dir, 'T3 Code.exe');
+    writeFileSync(fakeT3Exe, 'fake-t3-exe', 'utf8');
+    let capturedSpawn = null;
+    const fakeSpawn = (exe, args, opts) => {
+      capturedSpawn = { exe, args, opts };
+      const child = new EventEmitter();
+      child.pid = 42424;
+      child.unref = () => {};
+      queueMicrotask(() => child.emit('spawn'));
+      return child;
+    };
+    const launchRes = await launchT3WithDebugPort(
+      { home: tmp, appData: tmp, localAppData: tmp, pluginDataDir: dataDir },
+      [],
+      {
+        customExePath: fakeT3Exe,
+        env: { ...process.env, T3TOOLS_AUTH_TOKEN: 'secret-token', T3TOOLS_TRAY_EXE: 'D:\\T3Tools\\T3Tools.exe', KEEP_ME: '1' },
+        spawnImpl: fakeSpawn
+      }
+    );
+    assert.equal(launchRes.ok, true);
+    assert.equal(capturedSpawn?.opts?.cwd, fakeT3Dir);
+    assert.equal(capturedSpawn?.opts?.env?.T3TOOLS_AUTH_TOKEN, undefined);
+    assert.equal(capturedSpawn?.opts?.env?.T3TOOLS_TRAY_EXE, undefined);
+    assert.equal(capturedSpawn?.opts?.env?.KEEP_ME, '1');
+
+    // Guard T3ToolsTray.cs so daemon never uses <installDir>\app as WorkingDirectory
+    const trayCs = readFileSync(new URL('../src/win-tray/T3ToolsTray.cs', import.meta.url), 'utf8');
+    assert.equal(trayCs.includes('Path.GetDirectoryName(Path.GetDirectoryName(cliPath))'), false);
+    assert.match(trayCs, /psi\.WorkingDirectory\s*=\s*_pluginDataDir;/);
+    assert.match(trayCs, /上次更新回滚/);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

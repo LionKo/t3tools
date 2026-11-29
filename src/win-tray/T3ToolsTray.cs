@@ -1708,6 +1708,7 @@ namespace T3ToolsTray
         private string _updateInstallDir = "";
         private string _lastNotifiedUpdateVersion = "";
         private string _lastJustUpdatedVersion = "";
+        private string _lastNotifiedUpdateError = "";
         private bool _updateSwapLaunched;
         private TrayBadgeState _currentBadge = TrayBadgeState.Starting;
 
@@ -2635,7 +2636,8 @@ namespace T3ToolsTray
                     crashReportDir,
                     cliPath
                 );
-                psi.WorkingDirectory = Path.GetDirectoryName(Path.GetDirectoryName(cliPath));
+                // Keep daemon CWD outside <installDir>\app so child processes (e.g. T3 Code) never hold a directory lock on app during auto-updates
+                psi.WorkingDirectory = _pluginDataDir;
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true;
@@ -3508,6 +3510,34 @@ namespace T3ToolsTray
                 }
             }
 
+            string updateErr = GetString(upd, "lastError", "");
+            if (_updateStatus == "error" && !string.IsNullOrEmpty(updateErr) &&
+                updateErr.StartsWith("上次更新回滚", StringComparison.Ordinal) &&
+                _lastNotifiedUpdateError != updateErr)
+            {
+                _lastNotifiedUpdateError = updateErr;
+                string errText = updateErr;
+                SafeInvoke(delegate
+                {
+                    PushToastToWebView(errText);
+                    if (_trayIcon != null)
+                    {
+                        try
+                        {
+                            _balloonMode = "update";
+                            string body = errText.Length > 180 ? errText.Substring(0, 180) + "..." : errText;
+                            _trayIcon.ShowBalloonTip(
+                                8000,
+                                "T3Tools 自动更新失败，已回滚至 v" + _daemonVersion,
+                                body,
+                                ToolTipIcon.Warning
+                            );
+                        }
+                        catch { }
+                    }
+                });
+            }
+
             if (_updateHasNew && !_updateIsSkipped && !string.IsNullOrEmpty(_updateLatestVersion) &&
                 _updateStatus == "available" && _lastNotifiedUpdateVersion != _updateLatestVersion)
             {
@@ -3947,7 +3977,9 @@ namespace T3ToolsTray
             else if (path == "/api/launcher/patch-debug") cmd = "patch-debug";
             if (cmd == null) return;
 
+            Directory.CreateDirectory(_pluginDataDir);
             var psi = new ProcessStartInfo(nodeExe, string.Format("\"{0}\" {1}", cliPath, cmd));
+            psi.WorkingDirectory = _pluginDataDir;
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             using (var p = Process.Start(psi))
@@ -4369,7 +4401,8 @@ namespace T3ToolsTray
                     Thread.Sleep(250);
                 }
             }
-            throw lastErr ?? new IOException("无法移动 " + src);
+            string detail = lastErr != null ? lastErr.Message : "未知错误";
+            throw new IOException(string.Format("无法移动 {0} -> {1}：{2}", src, dst, detail), lastErr);
         }
 
         private static void DeleteQuiet(string path, bool isDir)

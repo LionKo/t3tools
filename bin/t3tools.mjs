@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolvePaths, findLatestUsageScanCache } from '../src/core/paths.mjs';
@@ -115,6 +115,7 @@ async function cmdLaunch() {
       logFds.push(openSync(join(paths.pluginDataDir, 'daemon.err.log'), 'a'));
       const selfPath = fileURLToPath(import.meta.url);
       const child = spawn(process.execPath, [selfPath, 'start', '--auto-exit'], {
+        cwd: paths.pluginDataDir,
         detached: true,
         windowsHide: true,
         stdio: ['ignore', ...logFds]
@@ -199,7 +200,12 @@ async function cmdTray() {
     return;
   }
   const passArgs = args.slice(1);
-  const child = spawn(exePath, passArgs, { detached: true, stdio: 'ignore', windowsHide: false });
+  const child = spawn(exePath, passArgs, {
+    cwd: dirname(exePath),
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: false
+  });
   child.unref();
   console.log(`已启动 T3Tools 托盘程序: ${exePath}`);
 }
