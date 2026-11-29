@@ -268,6 +268,192 @@ export async function startDaemon({
   let cachedT3Process = { checkedAtMs: 0, running: false, hasDebugFlag: false, mainPid: null, exePath: '' };
   const fastReattachTimers = new Set();
 
+  const TRAY_CONTROLLER_GRACE_MS = 2500;
+  const trayWindowWaiters = new Set();
+  let trayWindowLastSeenMs = 0;
+  let trayWindowGraceTimer = null;
+  const t3WindowState = {
+    seq: 0,
+    action: '',
+    reason: '',
+    hidden: false,
+    hiddenAtMs: 0,
+    updatedAtMs: 0
+  };
+  let lastSyncedCloseGuard = {
+    enabled: Boolean(cfg.closeT3ToTray),
+    trayReady: false
+  };
+
+  function isTrayWindowControllerReady() {
+    if (stopped) return false;
+    if (trayWindowWaiters.size > 0) return true;
+    return trayWindowLastSeenMs > 0 && (Date.now() - trayWindowLastSeenMs) <= TRAY_CONTROLLER_GRACE_MS;
+  }
+
+  function getT3WindowControlStatus() {
+    return {
+      trayReady: isTrayWindowControllerReady(),
+      hidden: Boolean(t3WindowState.hidden),
+      hiddenAtMs: t3WindowState.hiddenAtMs,
+      seq: t3WindowState.seq,
+      action: t3WindowState.action,
+      reason: t3WindowState.reason,
+      updatedAtMs: t3WindowState.updatedAtMs
+    };
+  }
+
+  function syncCloseGuardToCdp(force = false) {
+    const nextState = {
+      enabled: Boolean(ctx.settings.get()?.closeT3ToTray),
+      trayReady: isTrayWindowControllerReady()
+    };
+    if (!force && nextState.enabled === lastSyncedCloseGuard.enabled && nextState.trayReady === lastSyncedCloseGuard.trayReady) {
+      return Promise.resolve();
+    }
+    lastSyncedCloseGuard = nextState;
+    if (!cdpHost) return Promise.resolve();
+    return cdpHost.syncCloseGuardState(nextState).catch(() => {});
+  }
+
+  function scheduleTrayGraceCheck() {
+    if (trayWindowGraceTimer) {
+      clearTimeout(trayWindowGraceTimer);
+      trayWindowGraceTimer = null;
+    }
+    if (stopped || trayWindowWaiters.size > 0 || trayWindowLastSeenMs <= 0) return;
+    trayWindowGraceTimer = setTimeout(() => {
+      trayWindowGraceTimer = null;
+      syncCloseGuardToCdp(false);
+    }, TRAY_CONTROLLER_GRACE_MS + 100);
+    trayWindowGraceTimer.unref?.();
+  }
+
+  function wakeTrayWindowWaiters({ timeout = false } = {}) {
+    if (!trayWindowWaiters.size) return;
+    const payload = { timeout, ...getT3WindowControlStatus() };
+    for (const waiter of [...trayWindowWaiters]) {
+      waiter.finish(payload);
+    }
+  }
+
+  function waitForT3WindowEvent({ since = 0, timeoutMs = 20000, signal } = {}) {
+    if (stopped) {
+      return Promise.resolve({ timeout: true, ...getT3WindowControlStatus() });
+    }
+    trayWindowLastSeenMs = Date.now();
+    if (trayWindowGraceTimer) {
+      clearTimeout(trayWindowGraceTimer);
+      trayWindowGraceTimer = null;
+    }
+    syncCloseGuardToCdp(false);
+    if (t3WindowState.seq > since) {
+      scheduleTrayGraceCheck();
+      return Promise.resolve({ timeout: false, ...getT3WindowControlStatus() });
+    }
+    return new Promise(resolve => {
+      let settled = false;
+      const waiter = {
+        finish(payload) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+          trayWindowWaiters.delete(waiter);
+          if (!stopped && trayWindowLastSeenMs > 0) {
+            trayWindowLastSeenMs = Date.now();
+            scheduleTrayGraceCheck();
+          }
+          resolve(payload);
+        }
+      };
+      const onAbort = () => {
+        waiter.finish({ timeout: true, aborted: true, ...getT3WindowControlStatus() });
+      };
+      const timer = setTimeout(() => {
+        waiter.finish({ timeout: true, ...getT3WindowControlStatus() });
+      }, timeoutMs);
+      timer.unref?.();
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      trayWindowWaiters.add(waiter);
+      syncCloseGuardToCdp(false);
+    });
+  }
+
+  async function handleT3WindowAction(body = {}) {
+    const action = String(body?.action || '').trim().toLowerCase();
+    const reason = String(body?.reason || '').trim().slice(0, 80);
+    if (action === 'hide') {
+      if (!isTrayWindowControllerReady()) {
+        return {
+          ok: false,
+          error: 'T3Tools 托盘未在线，已跳过隐藏以防窗口无法恢复',
+          ...getT3WindowControlStatus()
+        };
+      }
+      t3WindowState.seq += 1;
+      t3WindowState.action = 'hide';
+      t3WindowState.reason = reason || 'user';
+      t3WindowState.hidden = true;
+      t3WindowState.hiddenAtMs = Date.now();
+      t3WindowState.updatedAtMs = t3WindowState.hiddenAtMs;
+      wakeTrayWindowWaiters({ timeout: false });
+      return { ok: true, accepted: true, ...getT3WindowControlStatus() };
+    }
+    if (action === 'show') {
+      t3WindowState.seq += 1;
+      t3WindowState.action = 'show';
+      t3WindowState.reason = reason || 'user';
+      t3WindowState.hidden = false;
+      t3WindowState.updatedAtMs = Date.now();
+      wakeTrayWindowWaiters({ timeout: false });
+      return { ok: true, accepted: true, ...getT3WindowControlStatus() };
+    }
+    if (action === 'allow-close') {
+      const durationMs = Math.max(1000, Math.min(60000, Math.trunc(Number(body?.durationMs) || 12000)));
+      const res = cdpHost ? await cdpHost.allowCloseOnce(durationMs) : { appliedTargets: 0 };
+      return { ok: true, allowed: true, ...res, ...getT3WindowControlStatus() };
+    }
+    if (action === 'quit') {
+      if (cdpHost) {
+        await cdpHost.allowCloseOnce(12000).catch(() => {});
+      }
+      t3WindowState.seq += 1;
+      t3WindowState.action = 'quit';
+      t3WindowState.reason = reason || 'user';
+      t3WindowState.hidden = false;
+      t3WindowState.updatedAtMs = Date.now();
+      wakeTrayWindowWaiters({ timeout: false });
+      return { ok: true, accepted: true, ...getT3WindowControlStatus() };
+    }
+    if (action === 'state') {
+      if (typeof body?.hidden === 'boolean') {
+        t3WindowState.hidden = body.hidden;
+        if (body.hidden) t3WindowState.hiddenAtMs = Date.now();
+        t3WindowState.updatedAtMs = Date.now();
+      }
+      return { ok: true, ...getT3WindowControlStatus() };
+    }
+    if (action === 'unregister') {
+      trayWindowLastSeenMs = 0;
+      if (trayWindowGraceTimer) {
+        clearTimeout(trayWindowGraceTimer);
+        trayWindowGraceTimer = null;
+      }
+      t3WindowState.hidden = false;
+      wakeTrayWindowWaiters({ timeout: true });
+      await syncCloseGuardToCdp(true);
+      return { ok: true, ...getT3WindowControlStatus() };
+    }
+    return { ok: false, error: `不支持的窗口操作: ${action || '(空)'}` };
+  }
+
   function scheduleFastCdpReattach(delays = [700, 1800, 3500]) {
     if (!cdpHost || ctx.settings.get()?.autoAttachT3 === false) return;
     for (const ms of delays) {
@@ -316,6 +502,10 @@ export async function startDaemon({
       const cdpConnected = Boolean(cdpHost?.getStatus()?.connected);
 
       if (cdpConnected) {
+        if (t3WindowState.hidden && isTrayWindowControllerReady()) {
+          await handleT3WindowAction({ action: 'show', reason: 'launch-focus' });
+          return { ok: true, action: 'focused', alreadyRunning: true, pid: cachedT3Process.mainPid || null, exe: exeInfo.executablePath || '' };
+        }
         const focused = await focusT3WindowImpl({ targetExe: exeInfo.executablePath || cachedT3Process.exePath || '' });
         if (focused?.focused) {
           return { ok: true, action: 'focused', alreadyRunning: true, pid: focused.pid || null, exe: exeInfo.executablePath || '' };
@@ -422,7 +612,15 @@ export async function startDaemon({
     privacyGuard.setExternalError('');
     const customExePath = String(ctx.settings.get()?.t3ExecutablePath || '').trim();
     activeRelaunchPromise = Promise.resolve()
-      .then(() => relaunchT3Impl(ctx.paths, [], { env: privacyGuard.getLaunchEnv(), customExePath }))
+      .then(async () => {
+        if (cdpHost) {
+          await cdpHost.allowCloseOnce(15000).catch(() => {});
+        }
+        if (t3WindowState.hidden && isTrayWindowControllerReady()) {
+          await handleT3WindowAction({ action: 'show', reason: 'relaunch' }).catch(() => {});
+        }
+        return relaunchT3Impl(ctx.paths, [], { env: privacyGuard.getLaunchEnv(), customExePath });
+      })
       .then(res => {
         if (res?.ok === false) {
           privacyGuard.setExternalError(res.error || '重启 T3 Code 失败');
@@ -500,6 +698,7 @@ export async function startDaemon({
       httpUrl: `http://127.0.0.1:${boundPort}`,
       cdp: cdpStatus,
       t3App,
+      t3WindowControl: getT3WindowControlStatus(),
       alerts: ctx.engine.getAlerts(),
       runtimeUpdates: ctx.engine.getRuntimeUpdates(now),
       appUpdate: appUpdater.getStatus(),
@@ -544,7 +743,18 @@ export async function startDaemon({
       case 'ackErrors': return ctx.engine.acknowledgeErrors();
       case 'resolveErrors': return ctx.engine.resolveErrors(params || {});
       case 'testAlert': return ctx.engine.testAlert();
-      case 'focusThread': return cdpHost?.focusThread({ threadId: params.threadId, environmentId: ctx.t3State.readThreadIndex().threadsById.get(params.threadId)?.environmentId }) || { ok: false, focused: false, reason: 'T3 Code 未处于吸附状态' };
+      case 'focusThread': {
+        if (t3WindowState.hidden && isTrayWindowControllerReady()) {
+          await handleT3WindowAction({ action: 'show', reason: 'focus-thread' });
+        }
+        return cdpHost?.focusThread({ threadId: params.threadId, environmentId: ctx.t3State.readThreadIndex().threadsById.get(params.threadId)?.environmentId }) || { ok: false, focused: false, reason: 'T3 Code 未处于吸附状态' };
+      }
+      case 'hideT3Window':
+        return handleT3WindowAction({ action: 'hide', reason: params?.reason || 'close-intercepted' });
+      case 'showT3Window':
+        return handleT3WindowAction({ action: 'show', reason: params?.reason || 'user' });
+      case 'quitT3Window':
+        return handleT3WindowAction({ action: 'quit', reason: params?.reason || 'user' });
       case 'getStatus':
         return getDaemonStatus({ fresh: Boolean(params?.fresh) });
       case 'getLive': {
@@ -552,7 +762,8 @@ export async function startDaemon({
         const reqThreadId = String(params.threadId || '').trim();
         return {
           ...await resolveLiveTargetSnapshot({environmentId:params.environmentId,threadId:reqThreadId,allowFallback:false,cdp:true}),
-          appUpdate: appUpdater.getStatus()
+          appUpdate: appUpdater.getStatus(),
+          t3WindowControl: getT3WindowControlStatus()
         };
       }
       case 'exportRequestsCsv':
@@ -580,6 +791,9 @@ export async function startDaemon({
         }
         if (params?.privacyGuard) {
           await schedulePrivacyApply(updated.privacyGuard, { waitBudgetMs: 1500 });
+        }
+        if (Object.prototype.hasOwnProperty.call(params || {}, 'closeT3ToTray')) {
+          await syncCloseGuardToCdp(true);
         }
         return updated;
       }
@@ -654,6 +868,9 @@ export async function startDaemon({
       if (patch?.privacyGuard) {
         await schedulePrivacyApply(updated.privacyGuard, { waitBudgetMs: 1500 });
       }
+      if (Object.prototype.hasOwnProperty.call(patch || {}, 'closeT3ToTray')) {
+        await syncCloseGuardToCdp(true);
+      }
     },
     onReattachCdp: async () => {
       await refreshFixedShortcutPortsAsync();
@@ -673,6 +890,8 @@ export async function startDaemon({
     },
     onLaunchT3: async body => runLaunchT3Async(body || {}),
     onRelaunchT3: async () => runRelaunchT3Async(),
+    onWaitT3WindowEvent: opts => waitForT3WindowEvent(opts),
+    onT3WindowAction: body => handleT3WindowAction(body),
     onShutdown: async () => {
       await stop('HTTP shutdown request');
       if (typeof onShutdownRequest === 'function') onShutdownRequest();
@@ -697,6 +916,10 @@ export async function startDaemon({
         getFixedPorts: () => fixedShortcutPorts,
         initialEnabled: cfg.autoAttachT3 !== false,
         initialBlockedUrls: privacyGuard.getBlockedCdpUrls(cfg.privacyGuard),
+        initialCloseGuardState: {
+          enabled: Boolean(cfg.closeT3ToTray),
+          trayReady: isTrayWindowControllerReady()
+        },
         buildClientBundle: opts => buildClientBundle({
           ...opts,
           version: PLUGIN_VERSION,
@@ -792,6 +1015,12 @@ export async function startDaemon({
     ctx.folderSync.stop?.();
     try { shortcutSetupAbort?.abort(); } catch {}
     try { processProbeAbort?.abort(); } catch {}
+    if (trayWindowGraceTimer) {
+      clearTimeout(trayWindowGraceTimer);
+      trayWindowGraceTimer = null;
+    }
+    trayWindowLastSeenMs = 0;
+    wakeTrayWindowWaiters({ timeout: true });
     for (const t of fastReattachTimers) clearTimeout(t);
     fastReattachTimers.clear();
     if (initialSyncTimer) {

@@ -2821,6 +2821,7 @@
         if (updated) {
           settingsRevision++;
           lastSettings = updated;
+          if (typeof updated.closeT3ToTray === 'boolean') closeGuardEnabled = updated.closeT3ToTray;
           if (lastLive) lastLive.settings = updated;
           if (lastStatus) lastStatus.settings = updated;
           renderLiveWidgets();
@@ -2939,6 +2940,12 @@
           overviewCollapsed = live.settings.overviewCollapsed;
         }
         lastSettings = live.settings;
+        if (typeof live.settings.closeT3ToTray === 'boolean') {
+          closeGuardEnabled = live.settings.closeT3ToTray;
+        }
+      }
+      if (typeof live?.t3WindowControl?.trayReady === 'boolean') {
+        closeGuardTrayReady = live.t3WindowControl.trayReady;
       }
       const prevAlerts = lastLive?.globalAlerts;
       const nextAlerts = alertMutAtStart === alertMutationSeq ? live?.globalAlerts : null;
@@ -3055,9 +3062,37 @@
       }
     });
   };
+  let closeGuardEnabled = false;
+  let closeGuardTrayReady = false;
+  let closeGuardAllowUntilMs = 0;
+  let lastCloseHideRpcMs = 0;
+
+  const onCloseGuardKeyDown = e => {
+    if (disposed || transport !== 'cdp') return;
+    const key = String(e?.key || '').toLowerCase();
+    const isReloadHotkey = key === 'f5' || ((e?.ctrlKey || e?.metaKey) && !e?.altKey && key === 'r');
+    if (isReloadHotkey) {
+      closeGuardAllowUntilMs = Math.max(closeGuardAllowUntilMs, Date.now() + 1800);
+    }
+  };
+  const onBeforeUnload = e => {
+    if (disposed || transport !== 'cdp') return;
+    if (!closeGuardEnabled || !closeGuardTrayReady) return;
+    if (Date.now() < closeGuardAllowUntilMs) return;
+    if (transportState === 'disconnected') return;
+    e.preventDefault();
+    e.returnValue = '';
+    const now = Date.now();
+    if (now - lastCloseHideRpcMs >= 450) {
+      lastCloseHideRpcMs = now;
+      callRpc('hideT3Window', { reason: 'close-intercepted' }).catch(() => {});
+    }
+  };
   window.addEventListener('resize', onViewportResize);
   window.addEventListener('transitionend', onTransitionEnd, true);
   window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keydown', onCloseGuardKeyDown, true);
+  window.addEventListener('beforeunload', onBeforeUnload);
   window.addEventListener('hashchange', onRouteChange);
   window.addEventListener('popstate', onRouteChange);
   window.addEventListener('focus', onRouteChange);
@@ -3079,6 +3114,16 @@
     version: VERSION,
     bootId: BOOT_ID,
     healthy: true,
+    setCloseGuardState(next = {}) {
+      if (typeof next?.enabled === 'boolean') closeGuardEnabled = next.enabled;
+      if (typeof next?.trayReady === 'boolean') closeGuardTrayReady = next.trayReady;
+      return { enabled: closeGuardEnabled, trayReady: closeGuardTrayReady };
+    },
+    allowCloseOnce(durationMs = 10000) {
+      const ms = Math.max(500, Math.min(60000, Math.trunc(Number(durationMs) || 10000)));
+      closeGuardAllowUntilMs = Math.max(closeGuardAllowUntilMs, Date.now() + ms);
+      return closeGuardAllowUntilMs;
+    },
     openDashboard() {
       dashboardOpen = true;
       renderDashboardOverlay({ resetScroll: true });
@@ -3137,6 +3182,8 @@
       window.removeEventListener('resize', onViewportResize);
       window.removeEventListener('transitionend', onTransitionEnd, true);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onCloseGuardKeyDown, true);
+      window.removeEventListener('beforeunload', onBeforeUnload);
       window.removeEventListener('hashchange', onRouteChange);
       window.removeEventListener('popstate', onRouteChange);
       window.removeEventListener('focus', onRouteChange);

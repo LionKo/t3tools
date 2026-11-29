@@ -134,6 +134,9 @@ test('fallback HTML and client bundle compile cleanly and preserve unified setti
   assert.match(fbHtml, /data-pt-settings-tab="sync"/);
   assert.match(fbHtml, /data-pt-settings-tab="system"/);
   assert.match(fbHtml, /id="settings-theme-segs"/);
+  assert.match(fbHtml, /data-pt-theme-opt="dark"/);
+  assert.match(fbHtml, /data-pt-theme-opt="light"/);
+  assert.equal(fbHtml.includes("closest?.('[data-pt-theme]')"), false, 'theme button click delegation must not match <body data-pt-theme>');
   assert.match(fbHtml, /id="settings-privacy-guard-slot"/);
   assert.match(fbHtml, /id="settings-remote-bridge-slot"/);
   assert.match(fbHtml, /id="settings-multi-machine-sync-slot"/);

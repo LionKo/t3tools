@@ -6182,18 +6182,47 @@ function renderSettingsViewHtml(statusData = null, fallbackSettings = null, {
     : `
       <div class="pt-segs" id="settings-theme-segs" role="radiogroup" aria-label="界面主题">
         <span class="pt-segs-thumb" aria-hidden="true"></span>
-        <button type="button" class="pt-seg-opt${currentTheme === 'dark' ? ' on' : ''}" role="radio" aria-checked="${currentTheme === 'dark' ? 'true' : 'false'}" data-pt-theme="dark">深色</button>
-        <button type="button" class="pt-seg-opt${currentTheme === 'light' ? ' on' : ''}" role="radio" aria-checked="${currentTheme === 'light' ? 'true' : 'false'}" data-pt-theme="light">浅色</button>
+        <button type="button" class="pt-seg-opt${currentTheme === 'dark' ? ' on' : ''}" role="radio" aria-checked="${currentTheme === 'dark' ? 'true' : 'false'}" data-pt-theme-opt="dark">深色</button>
+        <button type="button" class="pt-seg-opt${currentTheme === 'light' ? ' on' : ''}" role="radio" aria-checked="${currentTheme === 'light' ? 'true' : 'false'}" data-pt-theme-opt="light">浅色</button>
       </div>
     `;
 
-  const desktopTrayCardHtml = embedded ? '' : `
+  const trayReadyNow = Boolean(statusData?.t3WindowControl?.trayReady);
+  const closeT3Desc = trayReadyNow || !embedded
+    ? '拦截 T3 Code 的关闭（×）与 Alt+F4 并隐藏到托盘，后台 Agent 继续运行（Ctrl+R / F5 刷新不受影响；右键托盘可显示/隐藏，退出 T3Tools 时会自动恢复窗口）'
+    : '拦截 T3 Code 的关闭（×）与 Alt+F4 并隐藏到托盘（需通过 T3Tools 托盘程序运行方可生效）';
+
+  const desktopTrayCardHtml = embedded ? `
+    <div class="settings-group-title">T3 Code 托盘</div>
+    <div class="pt-card" style="flex-direction:column;">
+      <div class="setting-row" style="width:100%;">
+        <div>
+          <div class="setting-label">关闭 T3 Code 时隐藏到托盘</div>
+          <div class="setting-desc">${esc(closeT3Desc)}</div>
+        </div>
+        <label class="pt-switch">
+          <input type="checkbox" data-pt-setting="closeT3ToTray" ${cfg.closeT3ToTray ? 'checked' : ''} />
+          <span class="pt-switch-track"></span>
+        </label>
+      </div>
+    </div>
+  ` : `
     <div class="settings-group-title pt-desktop-only-row">托盘与窗口</div>
     <div class="pt-card pt-desktop-only-row" style="flex-direction:column;">
       <div class="setting-row" style="width:100%;">
         <div>
+          <div class="setting-label">关闭 T3 Code 时隐藏到托盘</div>
+          <div class="setting-desc">${esc(closeT3Desc)}</div>
+        </div>
+        <label class="pt-switch">
+          <input type="checkbox" data-pt-setting="closeT3ToTray" ${cfg.closeT3ToTray ? 'checked' : ''} />
+          <span class="pt-switch-track"></span>
+        </label>
+      </div>
+      <div class="setting-row" style="width:100%;">
+        <div>
           <div class="setting-label">关闭或最小化时缩放到托盘</div>
-          <div class="setting-desc">隐藏主窗口并保持后台吸附</div>
+          <div class="setting-desc">隐藏 T3Tools 主窗口并保持后台吸附</div>
         </div>
         <label class="pt-switch">
           <input type="checkbox" data-pt-setting="minimizeToTray" ${cfg.minimizeToTray !== false ? 'checked' : ''} />

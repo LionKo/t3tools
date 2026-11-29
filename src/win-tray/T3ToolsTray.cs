@@ -49,7 +49,13 @@ namespace T3ToolsTray
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool DestroyIcon(IntPtr hIcon);
 
+        public const int SW_HIDE = 0;
+        public const int SW_SHOW = 5;
         public const int SW_RESTORE = 9;
+        public const uint WM_CLOSE = 0x0010;
+        public const uint GW_OWNER = 4;
+
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -59,6 +65,30 @@ namespace T3ToolsTray
 
         [DllImport("user32.dll")]
         public static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetWindowTextLength(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll")]
         public static extern bool BringWindowToTop(IntPtr hWnd);
@@ -1622,6 +1652,7 @@ namespace T3ToolsTray
 
         private bool _autoAttach = true;
         private bool _minimizeToTray = true;
+        private bool _closeT3ToTray = false;
         private bool _startMinimizedToTray = false;
         private bool _autoPatchLauncher = true;
         private bool _launchOnStartup = false;
@@ -1630,6 +1661,14 @@ namespace T3ToolsTray
         private int _cdpTargets;
         private int _cdpPort;
         private bool _t3UiRunning;
+        private bool _t3WindowHidden;
+        private bool _shownT3HiddenBalloon;
+        private readonly object _t3WindowLock = new object();
+        private IntPtr _hiddenT3Hwnd = IntPtr.Zero;
+        private int _hiddenT3Pid = 0;
+        private int _lastT3WindowEventSeq = 0;
+        private Thread _t3WindowEventThread;
+        private HttpWebRequest _activeWindowEventReq;
         private bool _wasAttachedOnce;
         private bool _shownMinimizeHint;
         private volatile bool _exiting;
@@ -1711,6 +1750,7 @@ namespace T3ToolsTray
             InitializeFormUi();
             InitializeTrayIcon();
             StartIpcListener();
+            StartT3WindowEventListener();
 
             SystemEvents.SessionEnding += OnSessionEnding;
         }
@@ -1832,6 +1872,7 @@ namespace T3ToolsTray
                     {
                         _autoAttach = GetBool(dict, "autoAttachT3", true);
                         _minimizeToTray = GetBool(dict, "minimizeToTray", true);
+                        _closeT3ToTray = GetBool(dict, "closeT3ToTray", false);
                         _startMinimizedToTray = GetBool(dict, "startMinimizedToTray", false);
                         _autoPatchLauncher = GetBool(dict, "autoPatchLauncher", true);
                         string theme = GetString(dict, "theme", "dark");
@@ -2056,6 +2097,7 @@ namespace T3ToolsTray
                     {
                         _autoAttach = GetBool(s, "autoAttachT3", _autoAttach);
                         _minimizeToTray = GetBool(s, "minimizeToTray", _minimizeToTray);
+                        _closeT3ToTray = GetBool(s, "closeT3ToTray", _closeT3ToTray);
                         _startMinimizedToTray = GetBool(s, "startMinimizedToTray", _startMinimizedToTray);
                         _autoPatchLauncher = GetBool(s, "autoPatchLauncher", _autoPatchLauncher);
                         if (s.ContainsKey("theme"))
@@ -2079,6 +2121,14 @@ namespace T3ToolsTray
                 else if (action == "focusT3Window")
                 {
                     SafeInvoke(delegate { FocusOrLaunchT3Code(); });
+                }
+                else if (action == "hideT3Window")
+                {
+                    SafeInvoke(delegate { HideT3CodeWindow(false); });
+                }
+                else if (action == "quitT3Window")
+                {
+                    SafeInvoke(delegate { QuitT3CodeGracefully(); });
                 }
                 else if (action == "pickT3Executable")
                 {
@@ -2108,6 +2158,8 @@ namespace T3ToolsTray
             payload["type"] = "hostState";
             payload["isDesktop"] = true;
             payload["t3UiRunning"] = _t3UiRunning;
+            payload["t3WindowHidden"] = _t3WindowHidden;
+            payload["closeT3ToTray"] = _closeT3ToTray;
             payload["launchOnStartup"] = _launchOnStartup;
             payload["cdpConnected"] = _cdpConnected;
             string json = _json.Serialize(payload);
@@ -2153,7 +2205,11 @@ namespace T3ToolsTray
             _trayIcon.Visible = true;
             _trayIcon.BalloonTipClicked += delegate
             {
-                if (_balloonMode == "update")
+                if (_balloonMode == "t3-hidden")
+                {
+                    ShowAndFocusT3CodeWindow();
+                }
+                else if (_balloonMode == "update")
                 {
                     if (_updateCanAuto && _updateHasNew)
                     {
@@ -2264,12 +2320,21 @@ namespace T3ToolsTray
                 "\uE80F",
                 delegate { ShowMainWindow(); }
             ));
-            if (_cdpConnected || (_t3UiRunning && !_autoAttach))
+            if (_t3WindowHidden)
             {
                 entries.Add(FluentTrayMenuEntry.Item(
-                    "切换到 T3 Code",
+                    "显示 T3 Code",
                     "\uE8A7",
-                    delegate { FocusOrLaunchT3Code(); }
+                    delegate { ShowAndFocusT3CodeWindow(); },
+                    true
+                ));
+            }
+            else if (_cdpConnected || (_t3UiRunning && !_autoAttach))
+            {
+                entries.Add(FluentTrayMenuEntry.Item(
+                    "隐藏 T3 Code",
+                    "\uE738",
+                    delegate { HideT3CodeWindow(false); }
                 ));
             }
             else if (_t3UiRunning)
@@ -2279,6 +2344,11 @@ namespace T3ToolsTray
                     "\uE72C",
                     delegate { ConfirmAndRelaunchT3(); },
                     true
+                ));
+                entries.Add(FluentTrayMenuEntry.Item(
+                    "隐藏 T3 Code",
+                    "\uE738",
+                    delegate { HideT3CodeWindow(false); }
                 ));
             }
             else
@@ -2767,25 +2837,84 @@ namespace T3ToolsTray
             return false;
         }
 
-        private static IntPtr FindT3CodeMainWindowHandle()
+        private static bool IsT3CodeProcessName(string name)
         {
+            if (string.IsNullOrEmpty(name)) return false;
+            string lower = name.ToLowerInvariant();
+            bool match = lower.StartsWith("t3 code") || lower.StartsWith("t3code") || lower.StartsWith("t3-code") || lower.StartsWith("t3_code");
+            if (!match) return false;
+            if (lower.Contains("uninstall") || lower.Contains("helper") || lower.Contains("update")) return false;
+            return true;
+        }
+
+        private static bool IsValidT3WindowHandle(IntPtr hwnd, out int pid)
+        {
+            pid = 0;
+            if (hwnd == IntPtr.Zero) return false;
+            try
+            {
+                if (!NativeMethods.IsWindow(hwnd)) return false;
+                uint rawPid = 0;
+                NativeMethods.GetWindowThreadProcessId(hwnd, out rawPid);
+                if (rawPid == 0) return false;
+                using (Process proc = Process.GetProcessById((int)rawPid))
+                {
+                    if (proc.HasExited || !IsT3CodeProcessName(proc.ProcessName)) return false;
+                    pid = proc.Id;
+                    return true;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private IntPtr FindT3CodeMainWindowHandle(out int pid, bool includeHidden)
+        {
+            pid = 0;
+            IntPtr tracked = IntPtr.Zero;
+            lock (_t3WindowLock)
+            {
+                tracked = _hiddenT3Hwnd;
+            }
+            if (includeHidden && tracked != IntPtr.Zero)
+            {
+                int trackedPid;
+                if (IsValidT3WindowHandle(tracked, out trackedPid))
+                {
+                    pid = trackedPid;
+                    return tracked;
+                }
+                lock (_t3WindowLock)
+                {
+                    if (_hiddenT3Hwnd == tracked)
+                    {
+                        _hiddenT3Hwnd = IntPtr.Zero;
+                        _hiddenT3Pid = 0;
+                        _t3WindowHidden = false;
+                    }
+                }
+            }
+
             try
             {
                 IntPtr found = IntPtr.Zero;
+                int foundPid = 0;
+                var candidatePids = new HashSet<uint>();
                 Process[] all = Process.GetProcesses();
                 for (int i = 0; i < all.Length; i++)
                 {
                     Process p = all[i];
                     try
                     {
-                        if (found != IntPtr.Zero) continue;
-                        string name = p.ProcessName;
-                        if (string.IsNullOrEmpty(name)) continue;
-                        string lower = name.ToLowerInvariant();
-                        bool match = lower.StartsWith("t3 code") || lower.StartsWith("t3code") || lower.StartsWith("t3-code") || lower.StartsWith("t3_code");
-                        if (!match) continue;
-                        if (lower.Contains("uninstall") || lower.Contains("helper") || lower.Contains("update")) continue;
-                        if (p.MainWindowHandle != IntPtr.Zero) found = p.MainWindowHandle;
+                        if (!IsT3CodeProcessName(p.ProcessName)) continue;
+                        candidatePids.Add((uint)p.Id);
+                        if (found == IntPtr.Zero && p.MainWindowHandle != IntPtr.Zero)
+                        {
+                            found = p.MainWindowHandle;
+                            foundPid = p.Id;
+                        }
                     }
                     catch { }
                     finally
@@ -2793,32 +2922,342 @@ namespace T3ToolsTray
                         try { p.Dispose(); } catch { }
                     }
                 }
-                return found;
+                if (found != IntPtr.Zero)
+                {
+                    pid = foundPid;
+                    return found;
+                }
+                if (includeHidden && candidatePids.Count > 0)
+                {
+                    IntPtr hiddenFound = IntPtr.Zero;
+                    int hiddenPid = 0;
+                    NativeMethods.EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+                    {
+                        uint wPid = 0;
+                        NativeMethods.GetWindowThreadProcessId(hWnd, out wPid);
+                        if (!candidatePids.Contains(wPid)) return true;
+                        if (NativeMethods.GetWindow(hWnd, NativeMethods.GW_OWNER) != IntPtr.Zero) return true;
+                        if (NativeMethods.GetWindowTextLength(hWnd) <= 0) return true;
+                        var cls = new StringBuilder(64);
+                        NativeMethods.GetClassName(hWnd, cls, cls.Capacity);
+                        if (string.Equals(cls.ToString(), "Chrome_WidgetWin_1", StringComparison.Ordinal))
+                        {
+                            hiddenFound = hWnd;
+                            hiddenPid = (int)wPid;
+                            return false;
+                        }
+                        return true;
+                    }, IntPtr.Zero);
+                    if (hiddenFound != IntPtr.Zero)
+                    {
+                        pid = hiddenPid;
+                        return hiddenFound;
+                    }
+                }
             }
             catch { }
             return IntPtr.Zero;
         }
 
-        private static bool IsT3CodeUiRunning()
+        private void SyncTrackedHiddenWindowState()
         {
-            return FindT3CodeMainWindowHandle() != IntPtr.Zero;
+            IntPtr tracked;
+            bool wasHidden;
+            lock (_t3WindowLock)
+            {
+                tracked = _hiddenT3Hwnd;
+                wasHidden = _t3WindowHidden;
+            }
+            if (tracked == IntPtr.Zero) return;
+            int pid;
+            bool valid = IsValidT3WindowHandle(tracked, out pid);
+            bool visibleNow = valid && NativeMethods.IsWindowVisible(tracked);
+            if (!valid || visibleNow)
+            {
+                lock (_t3WindowLock)
+                {
+                    if (_hiddenT3Hwnd == tracked)
+                    {
+                        _hiddenT3Hwnd = IntPtr.Zero;
+                        _hiddenT3Pid = 0;
+                        _t3WindowHidden = false;
+                    }
+                }
+                if (wasHidden)
+                {
+                    ReportT3WindowHiddenAsync(false);
+                }
+            }
         }
 
-        private static bool TryFocusT3CodeWindow()
+        private bool IsT3CodeUiRunning()
         {
-            IntPtr hwnd = FindT3CodeMainWindowHandle();
+            SyncTrackedHiddenWindowState();
+            int pid;
+            return FindT3CodeMainWindowHandle(out pid, true) != IntPtr.Zero;
+        }
+
+        private bool TryFocusT3CodeWindow()
+        {
+            int pid;
+            IntPtr hwnd = FindT3CodeMainWindowHandle(out pid, true);
             if (hwnd == IntPtr.Zero) return false;
             try
             {
+                bool wasHidden = false;
+                lock (_t3WindowLock)
+                {
+                    if (_hiddenT3Hwnd == hwnd || _t3WindowHidden)
+                    {
+                        wasHidden = true;
+                        _hiddenT3Hwnd = IntPtr.Zero;
+                        _hiddenT3Pid = 0;
+                        _t3WindowHidden = false;
+                    }
+                }
+                if (!NativeMethods.IsWindowVisible(hwnd))
+                {
+                    NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOW);
+                }
                 if (NativeMethods.IsIconic(hwnd))
                 {
                     NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
                 }
                 NativeMethods.BringWindowToTop(hwnd);
                 NativeMethods.SetForegroundWindow(hwnd);
+                if (wasHidden)
+                {
+                    ReportT3WindowHiddenAsync(false);
+                    SafeInvoke(delegate
+                    {
+                        UpdateTrayIndicator();
+                        PushHostStateToWebView();
+                    });
+                }
                 return true;
             }
             catch { return false; }
+        }
+
+        private void HideT3CodeWindow(bool fromCloseIntercept)
+        {
+            int pid;
+            IntPtr hwnd = FindT3CodeMainWindowHandle(out pid, false);
+            if (hwnd == IntPtr.Zero)
+            {
+                hwnd = FindT3CodeMainWindowHandle(out pid, true);
+            }
+            if (hwnd == IntPtr.Zero)
+            {
+                if (!fromCloseIntercept) PushToastToWebView("未检测到运行中的 T3 Code 窗口");
+                return;
+            }
+            try
+            {
+                lock (_t3WindowLock)
+                {
+                    _hiddenT3Hwnd = hwnd;
+                    _hiddenT3Pid = pid;
+                    _t3WindowHidden = true;
+                }
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
+                ReportT3WindowHiddenAsync(true);
+                SafeInvoke(delegate
+                {
+                    UpdateTrayIndicator();
+                    PushHostStateToWebView();
+                    if (fromCloseIntercept && !_shownT3HiddenBalloon && _trayIcon != null)
+                    {
+                        _shownT3HiddenBalloon = true;
+                        try
+                        {
+                            _balloonMode = "t3-hidden";
+                            _trayIcon.ShowBalloonTip(
+                                3000,
+                                "T3 Code 已隐藏到托盘",
+                                "后台会话与 Agent 继续运行；右键托盘或点击此通知可随时恢复窗口",
+                                ToolTipIcon.Info
+                            );
+                        }
+                        catch { }
+                    }
+                });
+                if (!fromCloseIntercept) PushToastToWebView("T3 Code 已隐藏到托盘");
+            }
+            catch { }
+        }
+
+        private void ShowAndFocusT3CodeWindow()
+        {
+            if (TryFocusT3CodeWindow())
+            {
+                PushToastToWebView("已恢复 T3 Code 窗口");
+            }
+            else
+            {
+                LaunchT3Code();
+            }
+        }
+
+        private void RestoreHiddenT3CodeWindowOnExit()
+        {
+            IntPtr hwnd = IntPtr.Zero;
+            lock (_t3WindowLock)
+            {
+                hwnd = _hiddenT3Hwnd;
+                _hiddenT3Hwnd = IntPtr.Zero;
+                _hiddenT3Pid = 0;
+                _t3WindowHidden = false;
+            }
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                int pid;
+                if (IsValidT3WindowHandle(hwnd, out pid) && !NativeMethods.IsWindowVisible(hwnd))
+                {
+                    NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOW);
+                }
+            }
+            catch { }
+        }
+
+        private void SendCloseToT3CodeWindow()
+        {
+            int pid;
+            IntPtr hwnd = FindT3CodeMainWindowHandle(out pid, true);
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                lock (_t3WindowLock)
+                {
+                    if (_hiddenT3Hwnd == hwnd)
+                    {
+                        _hiddenT3Hwnd = IntPtr.Zero;
+                        _hiddenT3Pid = 0;
+                        _t3WindowHidden = false;
+                    }
+                }
+                NativeMethods.PostMessage(hwnd, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                ReportT3WindowHiddenAsync(false);
+                SafeInvoke(delegate
+                {
+                    UpdateTrayIndicator();
+                    PushHostStateToWebView();
+                });
+            }
+            catch { }
+        }
+
+        private void QuitT3CodeGracefully()
+        {
+            PushToastToWebView("正在关闭 T3 Code...");
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    if (_ownsDaemon && _daemonReady && !string.IsNullOrEmpty(_daemonUrl))
+                    {
+                        try { HttpPostJson(_daemonUrl + "/api/t3/window-action", "{\"action\":\"allow-close\",\"durationMs\":12000}", 3000); }
+                        catch { }
+                    }
+                    SendCloseToT3CodeWindow();
+                }
+                catch { }
+                Thread.Sleep(700);
+                PollStatusAsync();
+            });
+        }
+
+        private void ReportT3WindowHiddenAsync(bool hidden)
+        {
+            if (_exiting || !_ownsDaemon || !_daemonReady || string.IsNullOrEmpty(_daemonUrl)) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    string body = hidden ? "{\"action\":\"state\",\"hidden\":true}" : "{\"action\":\"state\",\"hidden\":false}";
+                    HttpPostJson(_daemonUrl + "/api/t3/window-action", body, 2500);
+                }
+                catch { }
+            });
+        }
+
+        private void StartT3WindowEventListener()
+        {
+            _t3WindowEventThread = new Thread(delegate()
+            {
+                while (!_exiting)
+                {
+                    if (!_ownsDaemon || !_daemonReady || string.IsNullOrEmpty(_daemonUrl))
+                    {
+                        Thread.Sleep(500);
+                        continue;
+                    }
+                    string url = _daemonUrl + "/api/t3/window-events?since=" + _lastT3WindowEventSeq + "&timeout=20000";
+                    try
+                    {
+                        var req = (HttpWebRequest)WebRequest.Create(url);
+                        req.AllowAutoRedirect = false;
+                        req.Method = "GET";
+                        req.Headers["X-T3Tools-Token"] = _authToken;
+                        req.Timeout = 25000;
+                        req.ReadWriteTimeout = 25000;
+                        req.Proxy = null;
+                        _activeWindowEventReq = req;
+                        Dictionary<string, object> respJson = null;
+                        using (var resp = (HttpWebResponse)req.GetResponse())
+                        using (var stream = resp.GetResponseStream())
+                        using (var reader = new StreamReader(stream, Encoding.UTF8))
+                        {
+                            respJson = _json.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
+                        }
+                        _activeWindowEventReq = null;
+                        if (_exiting) break;
+                        var data = GetDict(respJson, "data");
+                        if (data == null) continue;
+                        int seq = GetInt(data, "seq", _lastT3WindowEventSeq);
+                        bool timedOut = GetBool(data, "timeout", false);
+                        if (!timedOut && seq > _lastT3WindowEventSeq)
+                        {
+                            _lastT3WindowEventSeq = seq;
+                            string act = GetString(data, "action", "");
+                            if (act == "hide")
+                            {
+                                HideT3CodeWindow(true);
+                            }
+                            else if (act == "show")
+                            {
+                                ShowAndFocusT3CodeWindow();
+                            }
+                            else if (act == "quit")
+                            {
+                                SendCloseToT3CodeWindow();
+                            }
+                        }
+                    }
+                    catch (WebException wex)
+                    {
+                        _activeWindowEventReq = null;
+                        if (_exiting) break;
+                        int statusCode = 0;
+                        try
+                        {
+                            var httpResp = wex.Response as HttpWebResponse;
+                            if (httpResp != null) statusCode = (int)httpResp.StatusCode;
+                        }
+                        catch { }
+                        Thread.Sleep(statusCode == 401 ? 5000 : 800);
+                    }
+                    catch
+                    {
+                        _activeWindowEventReq = null;
+                        if (_exiting) break;
+                        Thread.Sleep(800);
+                    }
+                }
+            });
+            _t3WindowEventThread.IsBackground = true;
+            _t3WindowEventThread.Start();
         }
 
         private void PollStatusAsync()
@@ -2898,6 +3337,7 @@ namespace T3ToolsTray
                 _daemonPid = nextPid;
                 _daemonReady = true;
                 _lastDaemonError = "";
+                if (moved) _lastT3WindowEventSeq = 0;
                 if (moved && _ownsDaemon && (_daemonProcess == null || _daemonProcess.Id != nextPid)) _ownsDaemon = false;
                 if (moved && _webView != null)
                 {
@@ -2957,6 +3397,7 @@ namespace T3ToolsTray
                 {
                     _autoAttach = GetBool(settings, "autoAttachT3", _autoAttach);
                     _minimizeToTray = GetBool(settings, "minimizeToTray", _minimizeToTray);
+                    _closeT3ToTray = GetBool(settings, "closeT3ToTray", _closeT3ToTray);
                     _startMinimizedToTray = GetBool(settings, "startMinimizedToTray", _startMinimizedToTray);
                     _autoPatchLauncher = GetBool(settings, "autoPatchLauncher", _autoPatchLauncher);
                     if (settings.ContainsKey("theme"))
@@ -3297,12 +3738,16 @@ namespace T3ToolsTray
             else if (_cdpConnected)
             {
                 nextBadge = TrayBadgeState.Attached;
-                trayTooltip = string.Format("T3Tools - 已吸附到 T3 Code ({0} 窗口)", Math.Max(1, _cdpTargets));
+                trayTooltip = _t3WindowHidden
+                    ? "T3Tools - 已吸附 · T3 Code 托盘运行中"
+                    : string.Format("T3Tools - 已吸附到 T3 Code ({0} 窗口)", Math.Max(1, _cdpTargets));
             }
             else if (_t3UiRunning)
             {
                 nextBadge = TrayBadgeState.NeedsRestart;
-                trayTooltip = "T3Tools - T3 Code 未开调试端口（右键可重启吸附）";
+                trayTooltip = _t3WindowHidden
+                    ? "T3Tools - T3 Code 托盘隐藏中（右键可恢复）"
+                    : "T3Tools - T3 Code 未开调试端口（右键可重启吸附）";
             }
             else
             {
@@ -3584,6 +4029,22 @@ namespace T3ToolsTray
 
             try { SystemEvents.SessionEnding -= OnSessionEnding; } catch { }
             try { DismissActiveTrayMenu(); } catch { }
+            try
+            {
+                var pendingReq = _activeWindowEventReq;
+                _activeWindowEventReq = null;
+                if (pendingReq != null) pendingReq.Abort();
+            }
+            catch { }
+            try
+            {
+                if (_ownsDaemon && _daemonReady && !string.IsNullOrEmpty(_daemonUrl))
+                {
+                    HttpPostJson(_daemonUrl + "/api/t3/window-action", "{\"action\":\"unregister\"}", 400);
+                }
+            }
+            catch { }
+            RestoreHiddenT3CodeWindowOnExit();
             try { if (_pollTimer != null) _pollTimer.Dispose(); } catch { }
             try { if (_idleMemTimer != null) _idleMemTimer.Dispose(); } catch { }
             try
@@ -4326,6 +4787,279 @@ namespace T3ToolsTray
         }
     }
 
+    internal static class DevAutoRebuild
+    {
+        private static bool PathsEqual(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+            try
+            {
+                return string.Equals(
+                    Path.GetFullPath(a).TrimEnd('\\', '/'),
+                    Path.GetFullPath(b).TrimEnd('\\', '/'),
+                    StringComparison.OrdinalIgnoreCase
+                );
+            }
+            catch
+            {
+                return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        private static string QuoteArg(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "\"\"";
+            return "\"" + value.Replace("\"", "\\\"") + "\"";
+        }
+
+        private static string ResolveDevRepoRoot(string currentExePath)
+        {
+            try
+            {
+                if (string.Equals(Environment.GetEnvironmentVariable("T3TOOLS_DISABLE_DEV_REBUILD"), "1", StringComparison.Ordinal))
+                {
+                    return null;
+                }
+                if (string.IsNullOrEmpty(currentExePath) || !File.Exists(currentExePath)) return null;
+
+                // 1. Direct execution from <repoRoot>\dist\T3Tools.exe
+                string exeDir = Path.GetDirectoryName(currentExePath);
+                if (!string.IsNullOrEmpty(exeDir) && string.Equals(Path.GetFileName(exeDir), "dist", StringComparison.OrdinalIgnoreCase))
+                {
+                    string candidate = Path.GetDirectoryName(exeDir);
+                    if (IsValidDevRepoRoot(candidate)) return candidate;
+                }
+
+                // 2. Installed dev tray recorded in %USERPROFILE%\.t3tools\tray-config.json
+                string home = Environment.GetEnvironmentVariable("USERPROFILE");
+                if (string.IsNullOrEmpty(home)) home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (string.IsNullOrEmpty(home)) return null;
+                string cfgPath = Path.Combine(Path.Combine(home, ".t3tools"), "tray-config.json");
+                if (!File.Exists(cfgPath)) return null;
+
+                var serializer = new JavaScriptSerializer();
+                var dict = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(cfgPath, Encoding.UTF8));
+                if (dict == null) return null;
+                string repoRoot = dict.ContainsKey("repoRoot") && dict["repoRoot"] != null ? Convert.ToString(dict["repoRoot"]) : "";
+                string installedExe = dict.ContainsKey("installedExe") && dict["installedExe"] != null ? Convert.ToString(dict["installedExe"]) : "";
+                if (string.IsNullOrEmpty(repoRoot) || string.IsNullOrEmpty(installedExe)) return null;
+                if (!PathsEqual(currentExePath, installedExe)) return null;
+                return IsValidDevRepoRoot(repoRoot) ? repoRoot : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool IsValidDevRepoRoot(string repoRoot)
+        {
+            if (string.IsNullOrEmpty(repoRoot)) return false;
+            try
+            {
+                string srcPath = Path.Combine(Path.Combine(Path.Combine(repoRoot, "src"), "win-tray"), "T3ToolsTray.cs");
+                string buildScript = Path.Combine(Path.Combine(repoRoot, "scripts"), "build-tray.ps1");
+                return File.Exists(srcPath) && File.Exists(buildScript);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool NeedsDevRefresh(string repoRoot, string currentExePath, out bool needsCompile, out string distExePath)
+        {
+            needsCompile = false;
+            distExePath = Path.Combine(Path.Combine(repoRoot, "dist"), "T3Tools.exe");
+            try
+            {
+                string srcPath = Path.Combine(Path.Combine(Path.Combine(repoRoot, "src"), "win-tray"), "T3ToolsTray.cs");
+                string pkgPath = Path.Combine(repoRoot, "package.json");
+                DateTime srcUtc = File.GetLastWriteTimeUtc(srcPath);
+                DateTime pkgUtc = File.Exists(pkgPath) ? File.GetLastWriteTimeUtc(pkgPath) : DateTime.MinValue;
+                DateTime latestInputUtc = pkgUtc > srcUtc ? pkgUtc : srcUtc;
+                DateTime curExeUtc = File.GetLastWriteTimeUtc(currentExePath);
+                DateTime distExeUtc = File.Exists(distExePath) ? File.GetLastWriteTimeUtc(distExePath) : DateTime.MinValue;
+
+                if (distExeUtc == DateTime.MinValue || latestInputUtc > distExeUtc.AddSeconds(1))
+                {
+                    needsCompile = true;
+                    return true;
+                }
+                if (!PathsEqual(currentExePath, distExePath) && distExeUtc > curExeUtc.AddSeconds(1))
+                {
+                    needsCompile = false;
+                    return true;
+                }
+                if (latestInputUtc > curExeUtc.AddSeconds(1))
+                {
+                    needsCompile = true;
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static bool TryBuildAndLaunchDevSwap(bool startInTray)
+        {
+            string currentExePath = Application.ExecutablePath;
+            string repoRoot = ResolveDevRepoRoot(currentExePath);
+            if (string.IsNullOrEmpty(repoRoot)) return false;
+
+            bool needsCompile;
+            string distExePath;
+            if (!NeedsDevRefresh(repoRoot, currentExePath, out needsCompile, out distExePath)) return false;
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "T3Tools-Updater");
+            string swapExePath = Path.Combine(tempDir, "T3Tools-updater-dev-" + Guid.NewGuid().ToString("N") + ".exe");
+            try
+            {
+                Directory.CreateDirectory(tempDir);
+                bool runningDistDirectly = PathsEqual(currentExePath, distExePath);
+                if (needsCompile)
+                {
+                    string buildScript = Path.Combine(Path.Combine(repoRoot, "scripts"), "build-tray.ps1");
+                    string buildTarget = runningDistDirectly ? swapExePath : distExePath;
+                    TrayLog.Event("dev auto-rebuild: compiling updated T3ToolsTray.cs -> " + buildTarget, false);
+
+                    var psi = new ProcessStartInfo();
+                    psi.FileName = "powershell.exe";
+                    psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + QuoteArg(buildScript) + " -OutExe " + QuoteArg(buildTarget);
+                    psi.WorkingDirectory = repoRoot;
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.WindowStyle = ProcessWindowStyle.Hidden;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    using (Process proc = Process.Start(psi))
+                    {
+                        if (proc == null) return false;
+                        string stderr = "";
+                        string stdout = "";
+                        Thread errReader = new Thread(delegate() { try { stderr = proc.StandardError.ReadToEnd(); } catch { } });
+                        Thread outReader = new Thread(delegate() { try { stdout = proc.StandardOutput.ReadToEnd(); } catch { } });
+                        errReader.IsBackground = true;
+                        outReader.IsBackground = true;
+                        errReader.Start();
+                        outReader.Start();
+                        if (!proc.WaitForExit(35000))
+                        {
+                            try { proc.Kill(); } catch { }
+                            TrayLog.Event("dev auto-rebuild timeout", true);
+                            return false;
+                        }
+                        errReader.Join(1000);
+                        outReader.Join(1000);
+                        if (proc.ExitCode != 0 || !File.Exists(buildTarget))
+                        {
+                            string detail = !string.IsNullOrEmpty(stderr) ? stderr.Trim() : stdout.Trim();
+                            if (detail.Length > 400) detail = detail.Substring(0, 400);
+                            TrayLog.Event("dev auto-rebuild failed (exit " + proc.ExitCode + "): " + detail, true);
+                            try { if (File.Exists(swapExePath)) File.Delete(swapExePath); } catch { }
+                            return false;
+                        }
+                    }
+                    if (!runningDistDirectly)
+                    {
+                        File.Copy(distExePath, swapExePath, true);
+                    }
+                }
+                else
+                {
+                    if (!File.Exists(distExePath)) return false;
+                    TrayLog.Event("dev auto-rebuild: syncing newer dist\\T3Tools.exe", false);
+                    File.Copy(distExePath, swapExePath, true);
+                }
+
+                var swapPsi = new ProcessStartInfo();
+                swapPsi.FileName = swapExePath;
+                swapPsi.Arguments = "--dev-swap --target " + QuoteArg(currentExePath) + " --pid " + Process.GetCurrentProcess().Id + (startInTray ? " --tray" : "");
+                swapPsi.UseShellExecute = false;
+                swapPsi.CreateNoWindow = true;
+                Process.Start(swapPsi);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                TrayLog.Event("dev auto-rebuild exception: " + ex.Message, true);
+                try { if (File.Exists(swapExePath)) File.Delete(swapExePath); } catch { }
+                return false;
+            }
+        }
+
+        public static int RunDevSwap(string[] args)
+        {
+            string targetExe = "";
+            int oldPid = 0;
+            bool startInTray = false;
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    string a = args[i] ?? "";
+                    if (string.Equals(a, "--target", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) targetExe = args[++i];
+                    else if (string.Equals(a, "--pid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) int.TryParse(args[++i], out oldPid);
+                    else if (string.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase)) startInTray = true;
+                }
+            }
+            if (string.IsNullOrEmpty(targetExe) ||
+                !string.Equals(Path.GetFileName(targetExe), "T3Tools.exe", StringComparison.OrdinalIgnoreCase)) return 1;
+
+            string selfExe = Application.ExecutablePath;
+            try
+            {
+                if (oldPid > 0)
+                {
+                    try
+                    {
+                        using (Process oldProc = Process.GetProcessById(oldPid))
+                        {
+                            oldProc.WaitForExit(9000);
+                        }
+                    }
+                    catch { }
+                }
+
+                bool copied = false;
+                Exception lastErr = null;
+                for (int attempt = 0; attempt < 25; attempt++)
+                {
+                    try
+                    {
+                        File.Copy(selfExe, targetExe, true);
+                        try { File.SetLastWriteTimeUtc(targetExe, DateTime.UtcNow); } catch { }
+                        copied = true;
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        lastErr = ex;
+                        Thread.Sleep(150);
+                    }
+                }
+                if (!copied)
+                {
+                    TrayLog.Event("dev-swap copy failed: " + (lastErr != null ? lastErr.Message : "unknown"), true);
+                    return 2;
+                }
+
+                var launchPsi = new ProcessStartInfo();
+                launchPsi.FileName = targetExe;
+                launchPsi.Arguments = (startInTray ? "--tray " : "") + "--wait-restart --skip-dev-rebuild --cleanup-updater " + QuoteArg(selfExe);
+                launchPsi.WorkingDirectory = Path.GetDirectoryName(targetExe);
+                launchPsi.UseShellExecute = false;
+                Process.Start(launchPsi);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                TrayLog.Event("dev-swap failed: " + ex.Message, true);
+                return 3;
+            }
+        }
+    }
+
     internal static class Program
     {
         private const string MutexName = @"Local\T3Tools_Tray_SingleInstance_v1";
@@ -4347,6 +5081,11 @@ namespace T3ToolsTray
                         Environment.ExitCode = NativeAppUpdater.RunApplyUpdate(args);
                         return;
                     }
+                    if (string.Equals(args[i], "--dev-swap", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Environment.ExitCode = DevAutoRebuild.RunDevSwap(args);
+                        return;
+                    }
                     if (string.Equals(args[i], "--cleanup-updater", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                     {
                         NativeAppUpdater.ScheduleCleanupUpdater(args[i + 1]);
@@ -4357,6 +5096,7 @@ namespace T3ToolsTray
             bool startInTray = false;
             bool requestQuit = false;
             bool waitRestart = false;
+            bool skipDevRebuild = false;
             if (args != null)
             {
                 for (int i = 0; i < args.Length; i++)
@@ -4365,6 +5105,7 @@ namespace T3ToolsTray
                     if (a == "--tray" || a == "--minimized" || a == "/tray") startInTray = true;
                     if (a == "--quit" || a == "--stop" || a == "--exit") requestQuit = true;
                     if (a == "--wait-restart") waitRestart = true;
+                    if (a == "--skip-dev-rebuild") skipDevRebuild = true;
                 }
             }
 
@@ -4405,6 +5146,11 @@ namespace T3ToolsTray
                     }
                 }
 
+                if (!skipDevRebuild && DevAutoRebuild.TryBuildAndLaunchDevSwap(startInTray))
+                {
+                    return;
+                }
+
                 NativeMethods.EnableHighDpi();
                 NativeAppUpdater.RecoverInterruptedTransactionIfNeeded(Path.GetDirectoryName(Application.ExecutablePath));
                 Application.EnableVisualStyles();
@@ -4414,6 +5160,10 @@ namespace T3ToolsTray
 
             if (RestartRequested)
             {
+                if (DevAutoRebuild.TryBuildAndLaunchDevSwap(RestartStartInTray))
+                {
+                    return;
+                }
                 try
                 {
                     var psi = new ProcessStartInfo();

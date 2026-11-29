@@ -118,6 +118,8 @@ export function createHttpServer({
   onPatchDebugShortcuts = null,
   onLaunchT3 = null,
   onRelaunchT3 = null,
+  onWaitT3WindowEvent = null,
+  onT3WindowAction = null,
   onShutdown = null
 }) {
   let boundPort = port;
@@ -227,6 +229,39 @@ export function createHttpServer({
         return;
       }
 
+      if (req.method === 'GET' && pathname === '/api/t3/window-events') {
+        if (origin) {
+          json(res, 403, { ok: false, error: 'Forbidden Origin' });
+          return;
+        }
+        const token = req.headers['x-t3tools-token'];
+        if (!safeTokenMatch(token, authToken)) {
+          json(res, 401, { ok: false, error: 'Unauthorized: missing or invalid X-T3Tools-Token' });
+          return;
+        }
+        if (typeof onWaitT3WindowEvent !== 'function') {
+          json(res, 200, { ok: true, data: { timeout: true, seq: 0, action: '', trayReady: false, hidden: false } });
+          return;
+        }
+        const since = Math.max(0, Math.trunc(Number(reqUrl.searchParams.get('since') || '0') || 0));
+        const rawTimeout = Number(reqUrl.searchParams.get('timeout') || '20000');
+        const timeoutMs = Number.isFinite(rawTimeout) ? Math.min(30000, Math.max(100, Math.trunc(rawTimeout))) : 20000;
+        const abortCtrl = new AbortController();
+        const onClose = () => abortCtrl.abort();
+        req.on('close', onClose);
+        res.on('close', onClose);
+        try {
+          const data = await onWaitT3WindowEvent({ since, timeoutMs, signal: abortCtrl.signal });
+          if (!res.writableEnded && !res.destroyed) {
+            json(res, 200, { ok: true, data });
+          }
+        } finally {
+          req.off('close', onClose);
+          res.off('close', onClose);
+        }
+        return;
+      }
+
       if (req.method === 'GET' && pathname === '/api/bundle.js') {
         // Never embed the daemon mutation token inside a JS asset (fixes P2 #5)
         const js = buildClientBundle({
@@ -254,6 +289,7 @@ export function createHttpServer({
         '/api/launcher/patch-debug',
         '/api/t3/launch',
         '/api/t3/relaunch',
+        '/api/t3/window-action',
         '/api/shutdown'
       ]);
       if (req.method === 'POST' && mutatingPaths.has(pathname)) {
@@ -353,6 +389,12 @@ export function createHttpServer({
         if (pathname === '/api/t3/relaunch') {
           await readJsonBody(req);
           const data = typeof onRelaunchT3 === 'function' ? await onRelaunchT3() : { ok: false, error: '未启用' };
+          json(res, data?.ok === false ? 400 : 200, { ok: data?.ok !== false, data, error: data?.error || '' });
+          return;
+        }
+        if (pathname === '/api/t3/window-action') {
+          const body = await readJsonBody(req);
+          const data = typeof onT3WindowAction === 'function' ? await onT3WindowAction(body) : { ok: false, error: '未启用' };
           json(res, data?.ok === false ? 400 : 200, { ok: data?.ok !== false, data, error: data?.error || '' });
           return;
         }

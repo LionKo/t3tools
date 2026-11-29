@@ -378,8 +378,8 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         const segsEl = document.getElementById('settings-theme-segs');
         if (!segsEl) return;
         const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
-        for (const btn of segsEl.querySelectorAll('[data-pt-theme]')) {
-          const on = btn.getAttribute('data-pt-theme') === cur;
+        for (const btn of segsEl.querySelectorAll('button[data-pt-theme-opt]')) {
+          const on = btn.getAttribute('data-pt-theme-opt') === cur;
           btn.classList.toggle('on', on);
           btn.setAttribute('aria-checked', on ? 'true' : 'false');
         }
@@ -1298,9 +1298,9 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           }
           return;
         }
-        const themeBtn = target.closest?.('[data-pt-theme]');
+        const themeBtn = target.closest?.('button[data-pt-theme-opt]');
         if (themeBtn) {
-          const next = themeBtn.getAttribute('data-pt-theme') === 'light' ? 'light' : 'dark';
+          const next = themeBtn.getAttribute('data-pt-theme-opt') === 'light' ? 'light' : 'dark';
           lastThemeMutationAt = Date.now();
           applyTheme(next, { notifyHost: true, animate: true });
           if (!await saveSetting('theme', { theme: next }) && !pendingSettings.has('theme')) {

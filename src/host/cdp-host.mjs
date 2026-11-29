@@ -222,6 +222,7 @@ export function createCdpHost({
   fastPollIntervalMs = 1500,
   initialEnabled = true,
   initialBlockedUrls = [],
+  initialCloseGuardState = { enabled: false, trayReady: false },
   fetchImpl = globalThis.fetch,
   connectImpl = connectCdpSocket,
   version = '0.1.0'
@@ -233,6 +234,10 @@ export function createCdpHost({
   let enabled = Boolean(initialEnabled);
   let blockedUrls = normalizeBlockedUrls(initialBlockedUrls);
   let blockedRuleRevision = blockedUrls.length > 0 ? 1 : 0;
+  let closeGuardState = {
+    enabled: Boolean(initialCloseGuardState?.enabled),
+    trayReady: Boolean(initialCloseGuardState?.trayReady)
+  };
   let activePoll = null;
   let timer = null;
 
@@ -432,6 +437,24 @@ export function createCdpHost({
     });
     if (evalRes?.exceptionDetails) {
       throw new Error(evalRes.exceptionDetails.text || '前端脚本注入异常');
+    }
+    await pushCloseGuardStateToMeta(meta);
+  }
+
+  async function pushCloseGuardStateToMeta(meta) {
+    if (!meta?.client || !Number.isInteger(meta.isolatedContextId)) return false;
+    try {
+      const payload = JSON.stringify({
+        enabled: Boolean(closeGuardState.enabled),
+        trayReady: Boolean(closeGuardState.trayReady)
+      });
+      await meta.client.send('Runtime.evaluate', {
+        contextId: meta.isolatedContextId,
+        expression: `globalThis.__t3Tools?.setCloseGuardState?.(${payload})`
+      });
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -923,5 +946,33 @@ export function createCdpHost({
     }
     return fail('未找到目标对话');
   }
-  return { focusThread, start, stop, pollOnce, reattachNow, setEnabled, setBlockedUrls, getStatus };
+  async function syncCloseGuardState(nextState = {}) {
+    closeGuardState = {
+      enabled: Object.hasOwn(nextState, 'enabled') ? Boolean(nextState.enabled) : closeGuardState.enabled,
+      trayReady: Object.hasOwn(nextState, 'trayReady') ? Boolean(nextState.trayReady) : closeGuardState.trayReady
+    };
+    const targets = [...clients.values()];
+    if (!targets.length) return { appliedTargets: 0, state: { ...closeGuardState } };
+    const results = await Promise.allSettled(targets.map(meta => pushCloseGuardStateToMeta(meta)));
+    const appliedTargets = results.filter(r => r.status === 'fulfilled' && r.value === true).length;
+    return { appliedTargets, state: { ...closeGuardState } };
+  }
+
+  async function allowCloseOnce(durationMs = 10000) {
+    const ms = Math.max(500, Math.min(60000, Math.trunc(Number(durationMs) || 10000)));
+    const targets = [...clients.values()];
+    if (!targets.length) return { appliedTargets: 0 };
+    const results = await Promise.allSettled(targets.map(async meta => {
+      if (!meta?.client || !Number.isInteger(meta.isolatedContextId)) return false;
+      await meta.client.send('Runtime.evaluate', {
+        contextId: meta.isolatedContextId,
+        expression: `globalThis.__t3Tools?.allowCloseOnce?.(${ms})`
+      });
+      return true;
+    }));
+    const appliedTargets = results.filter(r => r.status === 'fulfilled' && r.value === true).length;
+    return { appliedTargets };
+  }
+
+  return { focusThread, start, stop, pollOnce, reattachNow, setEnabled, setBlockedUrls, syncCloseGuardState, allowCloseOnce, getStatus };
 }
