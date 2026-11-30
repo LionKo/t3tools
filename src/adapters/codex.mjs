@@ -1,10 +1,10 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import zlib from 'node:zlib';
 import { findLatestUsageScanCache } from '../core/paths.mjs';
 import { normalizeModelIdentity } from '../core/pricing.mjs';
-import { classifyErrorCode } from './antigravity.mjs';
+import { classifyErrorCode, isUserCanceledError } from './antigravity.mjs';
 import { computeTurnCacheHit, summarizeThreadUsageMetrics } from '../analytics/usage-metrics.mjs';
 
 export const HAS_NATIVE_ZSTD = typeof zlib.zstdDecompressSync === 'function';
@@ -286,6 +286,7 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
       seq++;
       const norm = normalizeModelIdentity(ev.model);
       const sid = nativeThreadId || filePath.split(/[\\/]/).pop() || 'codex';
+      const canceledByUser = isUserCanceledError(ev.errMsg);
       requests.push({
         id: `codex-err:${sid}:${ev.tsMs}:${seq}`,
         dedupeKey: null,
@@ -315,10 +316,10 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
         tpsEstimated: false,
         costUsd: 0,
         savedUsd: 0,
-        status: 'error',
-        outcomeKnown: true,
+        status: canceledByUser ? 'canceled' : 'error',
+        outcomeKnown: !canceledByUser,
         retries: pendingRetries,
-        errorCode: classifyErrorCode(ev.errMsg),
+        errorCode: canceledByUser ? 'canceled' : classifyErrorCode(ev.errMsg),
         errorText: ev.errMsg.slice(0, 1000),
         compactionBefore: pendingCompaction
       });
@@ -475,9 +476,70 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
 export function createCodexAdapter({ paths, store, pricing, t3State }) {
   const rolloutMetaCache = new Map(); // filePath -> { stamp, sessionId, accountId, defaultAccountId, requestCount, usageCount, latestContext, rateLimitWindows, hydrated }
   const rateLimitsByAccount = new Map();
+  const sessionIndexCache = new Map(); // indexPath -> { stamp, titles: Map<id, title> }
   let skippedZstCount = 0;
   let lastRolloutDirsCount = 0;
   let lastRolloutFilesCount = 0;
+
+  function resolveSessionIndexPaths() {
+    const indexPaths = [];
+    const seen = new Set();
+    const addHome = (homeDir) => {
+      if (!homeDir) return;
+      const fp = resolve(join(homeDir, 'session_index.jsonl'));
+      const key = normalizeFsKey(fp);
+      if (seen.has(key)) return;
+      seen.add(key);
+      indexPaths.push(fp);
+    };
+    addHome(paths?.codexHome || (paths?.codexSessionsDir ? dirname(resolve(paths.codexSessionsDir)) : ''));
+    const instances = t3State?.readProviderInstances?.();
+    if (instances && typeof instances.values === 'function') {
+      for (const inst of instances.values()) {
+        if (inst?.driver === 'codex' && inst.homePath) addHome(inst.homePath);
+      }
+    }
+    return indexPaths;
+  }
+
+  function readSessionIndexTitles() {
+    const merged = new Map();
+    for (const fp of resolveSessionIndexPaths()) {
+      if (!existsSync(fp)) continue;
+      let stamp = '';
+      try {
+        const st = statSync(fp);
+        stamp = `${st.mtimeMs}:${st.size}`;
+      } catch {
+        continue;
+      }
+      let cached = sessionIndexCache.get(fp);
+      if (!cached || cached.stamp !== stamp) {
+        const titles = new Map();
+        try {
+          const text = readFileSync(fp, 'utf8');
+          for (const rawLine of text.split('\n')) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            try {
+              const obj = JSON.parse(line);
+              const id = String(obj?.id || '').trim();
+              const rawName = String(obj?.thread_name || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+              if (id && rawName) {
+                titles.set(id, rawName.length > 120 ? `${rawName.slice(0, 119)}…` : rawName);
+              }
+            } catch {}
+          }
+        } catch {}
+        cached = { stamp, titles };
+        sessionIndexCache.set(fp, cached);
+      }
+      for (const [id, title] of cached.titles.entries()) {
+        merged.set(id, title);
+      }
+    }
+    return merged;
+  }
 
   function resolveRolloutRoots() {
     const roots = [];
@@ -531,7 +593,7 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
     }
   }
 
-  function hydrateRolloutFile(filePath, { stamp, guessedId, defaultAccountId, threadIndex }) {
+  function hydrateRolloutFile(filePath, { stamp, guessedId, defaultAccountId, threadIndex, sessionIndexTitles = null }) {
     let rawText = null;
     try { rawText = readRolloutText(filePath); } catch { return { status: 'error' }; }
     if (rawText === null) return { status: 'skipped-zst' };
@@ -546,11 +608,14 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
         r.t3ThreadId = finalLink.threadId || r.t3ThreadId;
         r.t3ThreadTitle = finalLink.title || r.t3ThreadTitle;
       }
+      if (!r.t3ThreadTitle && sessionIndexTitles) {
+        r.t3ThreadTitle = sessionIndexTitles.get(r.nativeSessionId) || sessionIndexTitles.get(resolvedId) || '';
+      }
       r.accountId = accountId;
     }
     if (parsed.latestContext) parsed.latestContext.accountId = accountId;
 
-    const usageCount = parsed.requests.filter(r => r.status !== 'error').length;
+    const usageCount = parsed.requests.filter(r => r.status !== 'error' && r.status !== 'canceled').length;
     const meta = {
       stamp,
       sessionId: resolvedId,
@@ -566,7 +631,7 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
     return { status: 'ok', parsed, meta };
   }
 
-  function syncRollouts(threadIndex) {
+  function syncRollouts(threadIndex, sessionIndexTitles = null) {
     const roots = resolveRolloutRoots();
     const discovered = [];
     const seenFiles = new Set();
@@ -708,7 +773,7 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
         continue;
       }
 
-      const res = hydrateRolloutFile(filePath, { stamp, guessedId, defaultAccountId, threadIndex });
+      const res = hydrateRolloutFile(filePath, { stamp, guessedId, defaultAccountId, threadIndex, sessionIndexTitles });
       if (res.status === 'skipped-zst') {
         skippedZst++;
         continue;
@@ -742,7 +807,7 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
    * Secondary multi-driver ingestion from T3 Code's usage-scan-cache-v*.json.
    * Uses content-based rollout coverage hash BEFORE reading dedupe keys (fixes P1 #7 & P2 #15).
    */
-  function syncUsageScanCache(threadIndex, rolloutCoverage) {
+  function syncUsageScanCache(threadIndex, rolloutCoverage, sessionIndexTitles = null) {
     const latestCache = findLatestUsageScanCache(paths.t3UserData);
     if (!latestCache) return;
 
@@ -810,7 +875,7 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
           providerDriver: driver,
           accountId: threadLink?.accountId || driver,
           t3ThreadId: threadLink?.threadId || null,
-          t3ThreadTitle: threadLink?.title || '',
+          t3ThreadTitle: threadLink?.title || (driver === 'codex' ? (sessionIndexTitles?.get(nativeSessionId) || '') : ''),
           nativeSessionId,
           modelId: norm.id,
           modelRaw,
@@ -848,8 +913,20 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
 
   function syncAll() {
     const threadIndex = t3State.readThreadIndex();
-    const coverage = syncRollouts(threadIndex);
-    syncUsageScanCache(threadIndex, coverage);
+    const sessionIndexTitles = readSessionIndexTitles();
+    const coverage = syncRollouts(threadIndex, sessionIndexTitles);
+    syncUsageScanCache(threadIndex, coverage, sessionIndexTitles);
+  }
+
+  function collectSessionTitles(threadIndex = null) {
+    const titles = readSessionIndexTitles();
+    const idx = threadIndex || t3State?.readThreadIndex?.() || { nativeToThread: new Map() };
+    const out = new Map();
+    for (const [sid, title] of titles.entries()) {
+      if (idx.nativeToThread?.has(sid)) continue;
+      if (title) out.set(sid, title);
+    }
+    return out;
   }
 
   function readLiveContext(nativeSessionId) {
@@ -891,6 +968,7 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
   return {
     syncAll,
     readLiveContext,
+    collectSessionTitles,
     getRateLimitWindows,
     getDiagnostics: () => ({
       hasNativeZstd: HAS_NATIVE_ZSTD,

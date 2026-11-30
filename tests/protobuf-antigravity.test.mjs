@@ -194,6 +194,9 @@ test('Antigravity failed generations without stepIndices anchor to last_step_ind
     let failRow = store.listAllRequests().find(r => r.id === 'req-fail-0');
     assert.equal(failRow.timestampMs, tStep0);
     assert.equal(failRow.retries, 0);
+    assert.equal(failRow.status, 'canceled');
+    assert.equal(failRow.errorCode, 'canceled');
+    assert.equal(failRow.outcomeKnown, false);
 
     // Touch mtime again (simulating later conversation activity) and re-sync
     const mtime2 = new Date(tStep2 + 300000);
@@ -201,6 +204,94 @@ test('Antigravity failed generations without stepIndices anchor to last_step_ind
     adapter.syncAll();
     failRow = store.listAllRequests().find(r => r.id === 'req-fail-0');
     assert.equal(failRow.timestampMs, tStep0);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity native subagents resolve parent T3 thread title via conversation_summaries.db without polluting parent t3ThreadId', () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3tools-agy-subagent-'));
+  const store = createTelemetryStore(join(dir, 'store.sqlite'));
+  try {
+    const accountId = 'Ultra';
+    const acpDir = join(dir, 'providers', antigravityInstanceHash(accountId), 'antigravity-acp');
+    const convDir = join(acpDir, 'conversations');
+    mkdirSync(convDir, { recursive: true });
+
+    // Create conversation_summaries.db with parent -> child -> grandchild + standalone session
+    const sumDb = new DatabaseSync(join(acpDir, 'conversation_summaries.db'));
+    sumDb.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT,
+        preview TEXT,
+        agent_name TEXT,
+        parent_conversation_id TEXT
+      );
+    `);
+    const ins = sumDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)');
+    ins.run('conv-root', 'Root Fallback Title', '', '', '');
+    ins.run('conv-child', '', '', 'monitor', 'conv-root');
+    ins.run('conv-grandchild', '', '', 'verifier', 'conv-child');
+    ins.run('conv-standalone', '', '帮我排查一个问题\n第二行', '', '');
+    sumDb.close();
+
+    // Create child conversation .db with one failed generation
+    const childDb = new DatabaseSync(join(convDir, 'conv-child.db'));
+    childDb.exec(`
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+    `);
+    childDb.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)').run(0, 1, pbBytes(1, pbDuration(1795700000000)));
+    const chatFail = Buffer.concat([
+      pbBytes(20, Buffer.concat([pbBytes(1, 'request_id'), pbBytes(2, 'req-sub-err')])),
+      pbBytes(20, Buffer.concat([pbBytes(1, 'last_step_index'), pbBytes(2, '0')])),
+      pbBytes(21, 'Gemini 4 Carbon')
+    ]);
+    childDb.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(0, Buffer.concat([pbBytes(1, chatFail), pbBytes(5, 'upstream timeout')]));
+    childDb.close();
+
+    const threadIndex = {
+      nativeToThread: new Map([
+        ['conv-root', { threadId: 'th-main-1', title: '第三人称修仙法术战斗重制', accountId }]
+      ])
+    };
+    const adapter = createAntigravityAdapter({
+      paths: { t3AntigravityProvidersDir: join(dir, 'providers') },
+      store,
+      pricing: createPricingResolver(''),
+      t3State: {
+        readProviderInstances: () => new Map([[accountId, { instanceId: accountId, driver: 'antigravity', displayName: accountId }]]),
+        readThreadIndex: () => threadIndex
+      }
+    });
+
+    adapter.syncAll();
+    const childRow = store.listAllRequests().find(r => r.id === 'req-sub-err');
+    assert.ok(childRow);
+    assert.equal(childRow.t3ThreadId, null, 'subagent must not overwrite/pollute parent t3ThreadId');
+    assert.equal(childRow.t3ThreadTitle, '第三人称修仙法术战斗重制 · monitor');
+
+    // Verify nested grandchild + standalone preview + focus resolution
+    const titles = adapter.collectSessionTitles(threadIndex);
+    assert.equal(titles.get('conv-child'), '第三人称修仙法术战斗重制 · monitor');
+    assert.equal(titles.get('conv-grandchild'), '第三人称修仙法术战斗重制 · verifier');
+    assert.equal(titles.get('conv-standalone'), '帮我排查一个问题 第二行');
+    assert.equal(titles.has('conv-root'), false, 'directly linked parent is handled by nativeToThread');
+    assert.equal(adapter.resolveFocusThreadId('conv-child', threadIndex), 'th-main-1');
+    assert.equal(adapter.resolveFocusThreadId('conv-grandchild', threadIndex), 'th-main-1');
+
+    // Verify syncThreadLinks backfills previously untitled historical records without touching linked rows
+    store.replaceSourceRequests('legacy-hist', '1', [
+      { id: 'hist-grand', providerDriver: 'antigravity', accountId, nativeSessionId: 'conv-grandchild', t3ThreadId: null, t3ThreadTitle: '', modelId: 'gemini-4-carbon', modelRaw: 'Gemini 4 Carbon', timestampMs: 1795700010000, status: 'error', errorCode: 'timeout' },
+      { id: 'hist-root', providerDriver: 'antigravity', accountId, nativeSessionId: 'conv-root', t3ThreadId: 'th-main-1', t3ThreadTitle: '第三人称修仙法术战斗重制', modelId: 'gemini-4-carbon', modelRaw: 'Gemini 4 Carbon', timestampMs: 1795700020000, status: 'success' }
+    ]);
+    const updated = store.syncThreadLinks(threadIndex.nativeToThread, titles);
+    assert.equal(updated, 1);
+    const grandRow = store.listAllRequests().find(r => r.id === 'hist-grand');
+    assert.equal(grandRow.t3ThreadTitle, '第三人称修仙法术战斗重制 · verifier');
+    assert.equal(grandRow.t3ThreadId, null);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

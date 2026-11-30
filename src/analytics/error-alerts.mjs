@@ -1,4 +1,15 @@
-﻿const labels = { 'rate-limit': '请求限流', region: '权限受限', timeout: '请求超时', eof: '连接中断', failed: '会话失败', unavailable: '服务不可用', connection: '连接失败', other: '其他错误', test: '测试告警' };
+﻿const labels = { 'rate-limit': '请求限流', region: '权限受限', timeout: '请求超时', eof: '连接中断', failed: '会话失败', unavailable: '服务不可用', connection: '连接失败', canceled: '已取消', other: '其他错误', test: '测试告警' };
+
+export function isUserCanceledError(raw = '') {
+  const text = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!text) return false;
+  return /\bcontext\s+canceled(?:\s+by\s+user)?\b|\bcancel(?:ed|led)\s+by\s+user\b|\buser\s+cancel(?:ed|led)\b|\brequest\s+aborted\b|\baborted\s+by\s+user\b|\binterrupted\s+by\s+user\b/i.test(text);
+}
+
+export function isCanceledRequest(item) {
+  if (!item || typeof item !== 'object') return false;
+  return item.status === 'canceled' || item.errorCode === 'canceled' || isUserCanceledError(item.errorText);
+}
 
 export function createErrorAlerts(start = Date.now()) {
   const ring = [], seen = new Map(), windows = new Map(), last = new Map();
@@ -23,6 +34,7 @@ export function createErrorAlerts(start = Date.now()) {
       for (const r of events.sort((a,b) => a.timestampMs - b.timestampMs)) {
         if (r.timestampMs < cutoff || seen.has(r.id)) continue;
         seen.set(r.id,r.timestampMs);
+        if (isCanceledRequest(r)) continue;
         if (!config.enabled || (config.mode === 'every' && r.status === 'success')) continue;
         const model = r.modelId || '';
         const times = (windows.get(model) || []).filter(t => t >= now - config.burstWindowMs);

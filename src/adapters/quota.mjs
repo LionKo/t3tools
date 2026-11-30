@@ -287,8 +287,14 @@ export function createQuotaAdapter({ paths, store, t3State, codexAdapter }) {
       });
     }
 
-    if (persist && snapshotBuffer.length) {
-      try { store.saveQuotaSnapshots(snapshotBuffer); } catch {}
+    if (persist && snapshotBuffer.length && !store.isWriteBusy?.()) {
+      try {
+        if (typeof store.runNonBlockingWrite === 'function') {
+          store.runNonBlockingWrite(() => store.saveQuotaSnapshots(snapshotBuffer));
+        } else {
+          store.saveQuotaSnapshots(snapshotBuffer);
+        }
+      } catch {}
     }
 
     groups.sort((a, b) => (b.windows.length > 0 ? 1 : 0) - (a.windows.length > 0 ? 1 : 0) || a.accountId.localeCompare(b.accountId));

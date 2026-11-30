@@ -441,7 +441,7 @@ test('outbound DNS pinning, single flight, deadlines, blocked ports and config i
       return answer;
     },
     setTimeout: (fn, delay) => {
-      assert.equal(delay, 2500);
+      assert.equal(delay, 4000);
       pending = fn;
       return 1;
     },
@@ -780,4 +780,132 @@ test('auto-resolves local and peer labels via Tailscale / remote report while al
   // Clearing custom label restores automatic detection
   await bridge.manage('renameRemoteBridgePeer', { peerId: saved.id, label: '' });
   assert.equal(bridge.getStatus().peerResolvedLabels[saved.id], 'KnightRemote');
+});
+
+test('transient 503 fast-retry and stale-grace prevent brief TPS/panel drops without cross-thread leakage', async (t) => {
+  const root = directory(t);
+  const settings = createSettingsStore(join(root, 'settings.json'));
+  const paths = {
+    environmentIdPath: join(root, 'environment-id'),
+    remoteBridgeSecretsPath: join(root, 'secrets.json')
+  };
+  writeFileSync(paths.environmentIdPath, 'local-env');
+
+  let clock = 10000;
+  let calls = 0;
+  let mode = 'ok'; // 'ok' | '503-once' | '503-always' | '404' | '401'
+  let tpsVal = 128;
+
+  const listener = http.createServer((req, res) => {
+    calls++;
+    const id = new URL(req.url, 'http://localhost').searchParams.get('threadId');
+    if (mode === '503-once') {
+      mode = 'ok';
+      res.writeHead(503, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end(JSON.stringify({ ok: false, code: 'DATA_UNAVAILABLE' }));
+      return;
+    }
+    if (mode === '503-always') {
+      res.writeHead(503, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end(JSON.stringify({ ok: false, code: 'DATA_UNAVAILABLE' }));
+      return;
+    }
+    if (mode === '404') {
+      res.writeHead(404, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end(JSON.stringify({ ok: false, code: 'THREAD_NOT_FOUND' }));
+      return;
+    }
+    if (mode === '401') {
+      res.writeHead(401, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end(JSON.stringify({ ok: false, code: 'UNAUTHORIZED' }));
+      return;
+    }
+    const payload = protocol.buildSanitizedRemoteLivePayload(fixture('Knight', tpsVal, id), {
+      environmentId: 'remote-knight',
+      machineLabel: 'Knight',
+      requestedThreadId: id
+    });
+    res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+    res.end(JSON.stringify({ ok: true, data: payload }));
+  });
+  await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
+  const port = listener.address().port;
+
+  const bridge = createRemoteBridge({
+    paths,
+    settings,
+    engine: { getLocalCommonShell: () => ({}) },
+    now: () => clock,
+    setTimeout: (fn, delay) => globalThis.setTimeout(fn, delay === 150 ? 10 : delay),
+    clearTimeout: (id) => globalThis.clearTimeout(id)
+  });
+  t.after(async () => {
+    await bridge.stop();
+    await new Promise((resolve) => listener.close(resolve));
+  });
+
+  await bridge.manage('upsertRemoteBridgePeer', {
+    environmentId: 'remote-knight',
+    url: `http://127.0.0.1:${port}`,
+    label: 'Knight',
+    token: 'c'.repeat(64),
+    allowLoopbackTunnel: true
+  });
+
+  // 1. Initial fetch establishes lastGood for th-1
+  const first = await bridge.fetchRemoteLive('remote-knight', 'th-1');
+  assert.equal(first.remote.status, 'connected');
+  assert.equal(first.context.tps, 128);
+  assert.equal(calls, 1);
+
+  // 2. Single 503 DATA_UNAVAILABLE auto-retries once and returns fresh connected snapshot
+  clock += 1000;
+  tpsVal = 144;
+  mode = '503-once';
+  const retried = await bridge.fetchRemoteLive('remote-knight', 'th-1');
+  assert.equal(retried.remote.status, 'connected');
+  assert.equal(retried.context.tps, 144);
+  assert.equal(calls, 3); // 1 initial + 1 failed 503 + 1 fast retry
+
+  // 3. Persistent 503 holds lastGood for exact same thread up to 2 transient misses (within 10s),
+  //    never leaks to another threadId, and transitions to offline on the 3rd consecutive miss
+  mode = '503-always';
+  clock += 1000;
+  const grace1 = await bridge.fetchRemoteLive('remote-knight', 'th-1');
+  assert.equal(grace1.remote.status, 'connected');
+  assert.equal(grace1.context.tps, 144);
+
+  // Different thread must NOT inherit th-1's lastGood snapshot
+  const otherThread = await bridge.fetchRemoteLive('remote-knight', 'th-2');
+  assert.equal(otherThread.remote.status, 'offline');
+  assert.equal(otherThread.context, null);
+
+  // After backoff expires and connection recovers, th-1 refreshes cleanly
+  mode = 'ok';
+  tpsVal = 160;
+  clock += 2500;
+  const recovered = await bridge.fetchRemoteLive('remote-knight', 'th-1');
+  assert.equal(recovered.remote.status, 'connected');
+  assert.equal(recovered.context.tps, 160);
+
+  // Verify 2 grace misses followed by 3rd miss -> offline
+  mode = '503-always';
+  clock += 1000;
+  assert.equal((await bridge.fetchRemoteLive('remote-knight', 'th-1')).remote.status, 'connected');
+  clock += 1000;
+  assert.equal((await bridge.fetchRemoteLive('remote-knight', 'th-1')).remote.status, 'connected');
+  clock += 1000;
+  const thirdMiss = await bridge.fetchRemoteLive('remote-knight', 'th-1');
+  assert.equal(thirdMiss.remote.status, 'offline');
+  assert.equal(thirdMiss.context, null);
+
+  // 4. Permanent auth failure never serves stale data
+  mode = 'ok';
+  clock += 2500;
+  assert.equal((await bridge.fetchRemoteLive('remote-knight', 'th-1')).remote.status, 'connected');
+  mode = '401';
+  clock += 1000;
+  const unauth = await bridge.fetchRemoteLive('remote-knight', 'th-1');
+  assert.equal(unauth.remote.status, 'unauthorized');
+  assert.equal(unauth.context, null);
 });

@@ -1,11 +1,14 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { createTelemetryStore } from '../src/core/telemetry-store.mjs';
+import { createT3StateAdapter } from '../src/adapters/t3-state.mjs';
+import { createCodexAdapter } from '../src/adapters/codex.mjs';
+import { createPricingResolver } from '../src/core/pricing.mjs';
 import { DEFAULT_SETTINGS, sanitizeSettingsPatch } from '../src/core/settings.mjs';
 import { createErrorAlerts } from '../src/analytics/error-alerts.mjs';
 import { createAnalyticsEngine } from '../src/analytics/engine.mjs';
@@ -475,6 +478,180 @@ test('indexed tickAlerts matches full-history recovery when an unlinked native s
     const dash = engine.getDashboardData({ preset: 'all' }, { now: baseNow });
     assert.equal(dash.errorInsights.summary.activeBrokenThreads, 0);
     assert.equal(engine.getAlerts().activeBrokenThreads, 0);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('subagent titles enrich with parent thread, Codex session_index backfills historical errors, and opaque UUIDs render with readable fallback', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3-error-titles-'));
+  const storePath = join(dir, 'store.sqlite');
+  const statePath = join(dir, 'statev2.sqlite');
+  const codexHome = join(dir, 'codex-home');
+  const store = createTelemetryStore(storePath);
+  let t3State = null;
+  try {
+    // 1. Build a minimal T3 statev2.sqlite with parent thread, subagent thread, and deleted thread
+    const sdb = new DatabaseSync(statePath);
+    sdb.exec(`
+      CREATE TABLE orchestration_v2_projection_threads (
+        thread_id TEXT PRIMARY KEY,
+        title TEXT,
+        default_provider TEXT,
+        provider_instance_id TEXT,
+        updated_at TEXT,
+        archived_at TEXT,
+        deleted_at TEXT
+      );
+      CREATE TABLE orchestration_v2_projection_subagents (
+        subagent_id TEXT PRIMARY KEY,
+        thread_id TEXT,
+        child_thread_id TEXT
+      );
+      CREATE TABLE orchestration_v2_projection_provider_threads (
+        provider_thread_id TEXT PRIMARY KEY,
+        thread_id TEXT,
+        provider TEXT,
+        driver TEXT,
+        provider_instance_id TEXT,
+        provider_session_id TEXT,
+        status TEXT,
+        updated_at TEXT,
+        payload_json TEXT
+      );
+    `);
+    sdb.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, ?)').run('th-parent', '主任务对话', 'antigravity', 'Ultra', '2026-11-30T00:00:00Z', null, null);
+    sdb.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, ?)').run('thread:subagent:abc12345', 'Code Reviewer', 'codex', 'codex', '2026-11-30T00:01:00Z', null, null);
+    sdb.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, ?)').run('th-deleted', '已删除的历史对话', 'antigravity', 'Ultra', '2026-11-29T00:00:00Z', null, '2026-11-29T12:00:00Z');
+    sdb.prepare('INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, ?)').run('sub-1', 'th-parent', 'thread:subagent:abc12345');
+    sdb.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+      'pt-sub', 'thread:subagent:abc12345', 'codex', 'codex', 'codex', '', 'idle', '2026-11-30T00:01:00Z',
+      JSON.stringify({ nativeThreadRef: { nativeId: 'nat-sub-1' } })
+    );
+    sdb.prepare('INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+      'pt-del', 'th-deleted', 'antigravity', 'antigravity', 'Ultra', '', 'idle', '2026-11-29T00:00:00Z',
+      JSON.stringify({ nativeThreadRef: { nativeId: 'nat-del-1' } })
+    );
+    sdb.close();
+
+    t3State = createT3StateAdapter({ stateDbPath: statePath, settingsPath: '' });
+    const idx = t3State.readThreadIndex();
+    assert.equal(idx.nativeToThread.get('nat-sub-1')?.title, '主任务对话 · Code Reviewer');
+    assert.equal(idx.nativeToThread.get('nat-sub-1')?.parentThreadId, 'th-parent');
+    assert.equal(idx.subagentToParent.get('thread:subagent:abc12345'), 'th-parent');
+    assert.equal(idx.nativeToThread.get('nat-del-1')?.title, '已删除的历史对话');
+    assert.equal(idx.threadsById.has('th-deleted'), false, 'deleted thread stays out of active threadsById');
+
+    // 2. Codex session_index.jsonl backfills previously untitled historical Codex error via engine.syncAll()
+    const codexNativeId = '01a22807-53a3-77f2-abb2-d6167739bf53';
+    writeFileSync(join(dir, 'session_index.jsonl'), JSON.stringify({ id: codexNativeId, thread_name: 'Codex 桌面独立对话' }) + '\n');
+    const codexAdapter = createCodexAdapter({
+      paths: { codexHome: dir, codexSessionsDir: join(codexHome, 'sessions'), codexArchivedSessionsDir: join(codexHome, 'archived'), t3UserData: dir },
+      store,
+      pricing: createPricingResolver(''),
+      t3State
+    });
+    const now = Date.now();
+    store.replaceSourceRequests('codex-hist', '1', [
+      { id: 'cx-err-1', providerDriver: 'codex', accountId: 'codex', nativeSessionId: codexNativeId, t3ThreadId: null, t3ThreadTitle: '', modelId: 'gpt-6.2-astra', modelRaw: 'gpt-6.2-astra', timestampMs: now - 5000, status: 'error', errorCode: 'timeout', errorText: 'timed out' },
+      { id: 'rem-err-1', isRemote: true, machineId: 'm-peer', machineLabel: 'MacBook', providerDriver: 'antigravity', accountId: 'Ultra', nativeSessionId: '653002f0-67e4-4525-b43e-4aad8b7c8dba', t3ThreadId: null, t3ThreadTitle: '', modelId: 'gemini-4-hydrogen', modelRaw: 'gemini-4-hydrogen', timestampMs: now - 4000, status: 'error', errorCode: 'eof', errorText: 'unexpected eof' }
+    ]);
+
+    const engine = createAnalyticsEngine({
+      store,
+      settings: { get: () => DEFAULT_SETTINGS },
+      antigravityAdapter: { syncAll() {}, collectSessionTitles: () => new Map() },
+      codexAdapter,
+      quotaAdapter: { readAllQuotas: () => ({ flatWindows: [] }) },
+      t3State
+    });
+    const dash = engine.getDashboardData({ preset: 'all', errorOnlyToday: 'false' }, { now, forceSync: true });
+    const cxSession = dash.errorInsights.affectedSessions.find(s => s.sessionKey === codexNativeId);
+    assert.equal(cxSession?.title, 'Codex 桌面独立对话');
+    assert.equal(cxSession?.hasTitle, true);
+    const remSession = dash.errorInsights.affectedSessions.find(s => s.sessionKey === '653002f0-67e4-4525-b43e-4aad8b7c8dba');
+    assert.equal(remSession?.hasTitle, false);
+
+    // 3. Verify UI renders friendly fallback instead of raw 36-char UUID and includes data-native on focus button
+    const sharedViewsSrc = readFileSync(new URL('../src/ui/shared-views.js', import.meta.url), 'utf8');
+    const renderCtx = { console, Date, Math, Number, String, Array, Object, Set, Map, RegExp, JSON, Intl };
+    runInNewContext(
+      `${sharedViewsSrc}\n;this.__render = (d) => renderErrorTracker(d, { errorOnlyToday: false, includeRetried: true });`,
+      renderCtx
+    );
+    const html = renderCtx.__render(dash);
+    assert.match(html, /Codex 桌面独立对话/);
+    assert.match(html, /未关联对话 · MacBook \(653002f0\)/);
+    assert.match(html, /data-native="01a22807-53a3-77f2-abb2-d6167739bf53"/);
+  } finally {
+    t3State?.close?.();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('user-canceled requests do not trigger alerts, error insights, unread badges, or degrade model health', () => {
+  const monitor = createErrorAlerts(1000);
+  const cfg = { ...DEFAULT_SETTINGS.alertConfig, mode: 'every' };
+  monitor.evaluate([
+    { id: 'c1', timestampMs: 1100, modelId: 'gemini-4-neon', status: 'canceled', errorCode: 'canceled', errorText: 'request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": context canceled by user' },
+    { id: 'c2', timestampMs: 1200, modelId: 'gemini-4-neon', status: 'error', errorCode: 'other', errorText: 'context canceled' },
+    { id: 'c3', timestampMs: 1300, modelId: 'gemini-4-carbon', status: 'error', errorCode: 'other', errorText: 'request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": context canceled by user', retries: 2 }
+  ], cfg, 1400);
+  assert.equal(monitor.snapshot().latestSeq, 0);
+  assert.equal(monitor.snapshot().latestAlert, null);
+
+  // Real timeout must still alert normally (must not be misclassified as canceled)
+  monitor.evaluate([
+    { id: 't1', timestampMs: 1500, modelId: 'gemini-4-neon', status: 'error', errorCode: 'timeout', errorText: 'stream reading error: context deadline exceeded' }
+  ], cfg, 1600);
+  assert.equal(monitor.snapshot().latestSeq, 1);
+  assert.equal(monitor.snapshot().latestAlert.errorCode, 'timeout');
+
+  const dir = mkdtempSync(join(tmpdir(), 't3-user-cancel-'));
+  const file = join(dir, 'store.sqlite');
+  const store = createTelemetryStore(file);
+  try {
+    const baseNow = +new Date(2026, 10, 30, 10, 0, 0);
+    const base = { accountId: 'Ultra', providerDriver: 'antigravity', modelId: 'gemini-4-neon', nativeSessionId: 'nat-c', t3ThreadId: 'th-c', t3ThreadTitle: '用户取消测试会话' };
+    store.replaceSourceRequests('src-cancel', '1', [
+      { ...base, id: 'ok-1', timestampMs: baseNow - 5000, status: 'success', inputTokens: 1000, cacheReadTokens: 9000, outputTokens: 200 },
+      { ...base, id: 'cancel-new', timestampMs: baseNow - 3000, status: 'canceled', outcomeKnown: false, retries: 1, errorCode: 'canceled', errorText: 'request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": context canceled by user', inputTokens: 0, outputTokens: 0 },
+      { ...base, id: 'cancel-legacy', timestampMs: baseNow - 2000, status: 'error', outcomeKnown: true, retries: 0, errorCode: 'other', errorText: 'context canceled', inputTokens: 500, cacheReadTokens: 8000, outputTokens: 120 }
+    ]);
+    const adapter = { syncAll() {} };
+    const engine = createAnalyticsEngine({
+      store,
+      settings: { get: () => ({ ...DEFAULT_SETTINGS, alertConfig: { ...DEFAULT_SETTINGS.alertConfig, mode: 'every' } }) },
+      antigravityAdapter: adapter,
+      codexAdapter: adapter,
+      quotaAdapter: { readAllQuotas: () => ({ flatWindows: [] }) },
+      t3State: { readFailedRuns: () => [] }
+    });
+    engine.tickAlerts(baseNow);
+    const alerts = engine.getAlerts();
+    assert.equal(alerts.latestSeq, 0);
+    assert.equal(alerts.unreadCount, 0);
+    assert.equal(alerts.unreadRecoveredCount, 0);
+    assert.equal(alerts.unreadIncidents, 0);
+    assert.equal(alerts.activeBrokenThreads, 0);
+
+    const dash = engine.getDashboardData({ preset: 'all' }, { now: baseNow });
+    assert.equal(dash.errorInsights.summary.totalErrors, 0);
+    assert.equal(dash.errorInsights.summary.totalRetriedRecovered, 0);
+    assert.equal(dash.errorInsights.summary.totalIncidents, 0);
+    assert.equal(dash.errorInsights.affectedSessions.length, 0);
+    assert.equal(dash.heatmap.maxErrors, 0);
+    assert.equal(dash.summary.models[0].errors, 0);
+    assert.equal(dash.summary.models[0].successRate, 100);
+    assert.equal(dash.requestsLedger.totals.calls, 3);
+    assert.equal(dash.requestsLedger.totals.errors, 0);
+    assert.equal(dash.requestsLedger.totals.retried, 0);
+    assert.equal(dash.anomalySummary.total, 0);
+
+    const errOnly = engine.getDashboardData({ preset: 'all', status: 'error_or_retried' }, { now: baseNow });
+    assert.equal(errOnly.requests.items.length, 0);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

@@ -45,7 +45,7 @@ export function detectCacheAnomalies(requests = [], config = {}) {
       lastBySeries.delete(seriesKey);
       warmedSeries.delete(seriesKey);
       // Do not evaluate this compacted turn as a cache drop; allow it to start a new baseline below if valid
-      if (r.status !== 'error') {
+      if (r.status !== 'error' && r.status !== 'canceled') {
         const curIn = Math.max(0, r.inputTokens || 0);
         const curCache = Math.max(0, r.cacheReadTokens || 0);
         const curWrite = Math.max(0, r.cacheWriteTokens || 0);
@@ -59,7 +59,7 @@ export function detectCacheAnomalies(requests = [], config = {}) {
       continue;
     }
 
-    if (r.status === 'error') continue;
+    if (r.status === 'error' || r.status === 'canceled') continue;
 
     const curIn = Math.max(0, r.inputTokens || 0);
     const curCache = Math.max(0, r.cacheReadTokens || 0);

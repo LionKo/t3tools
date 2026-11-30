@@ -570,6 +570,15 @@ function initializeStore(db, dbPath = '') {
       )
   `);
 
+  const updateUnlinkedTitleStmt = db.prepare(`
+    UPDATE requests
+    SET t3_thread_title = ?
+    WHERE is_remote = 0
+      AND native_session_id = ?
+      AND (t3_thread_id IS NULL OR t3_thread_id = '')
+      AND (t3_thread_title IS NULL OR t3_thread_title != ?)
+  `);
+
   const upsertPeerStmt = db.prepare(`
     INSERT INTO sync_peers (
       machine_id, machine_label, platform, app_version, request_count,
@@ -1155,8 +1164,10 @@ function initializeStore(db, dbPath = '') {
    * Non-blocking when SQLite's write lock is held by a remote import worker or external writer
    * so the daemon HTTP event loop (/api/health) never stalls.
    */
-  function syncThreadLinks(nativeToThreadMap) {
-    if (!nativeToThreadMap || nativeToThreadMap.size === 0) return 0;
+  function syncThreadLinks(nativeToThreadMap, sessionTitlesMap = null) {
+    const hasLinks = Boolean(nativeToThreadMap && nativeToThreadMap.size > 0);
+    const hasTitles = Boolean(sessionTitlesMap && sessionTitlesMap.size > 0);
+    if (!hasLinks && !hasTitles) return 0;
     if (activeRemoteWorkerCount > 0) return 0;
     let changed = 0;
     let txStarted = false;
@@ -1171,16 +1182,34 @@ function initializeStore(db, dbPath = '') {
     }
     try {
       getRevision();
-      for (const [nativeId, info] of nativeToThreadMap.entries()) {
-        if (!info?.threadId) continue;
-        const title = info.title || '';
-        const acct = info.accountId || '';
-        const res = updateLinkStmt.run(info.threadId, title, acct, acct, nativeId, info.threadId, title, acct, acct);
-        if (res.changes > 0) {
-          changed += res.changes;
-          if (dirtyLocalMonths !== null) {
-            for (const mRow of sessionLocalMonthsStmt.all(nativeId)) {
-              markDirtyMonth(mRow.month_key);
+      if (hasLinks) {
+        for (const [nativeId, info] of nativeToThreadMap.entries()) {
+          if (!info?.threadId) continue;
+          const title = info.title || '';
+          const acct = info.accountId || '';
+          const res = updateLinkStmt.run(info.threadId, title, acct, acct, nativeId, info.threadId, title, acct, acct);
+          if (res.changes > 0) {
+            changed += res.changes;
+            if (dirtyLocalMonths !== null) {
+              for (const mRow of sessionLocalMonthsStmt.all(nativeId)) {
+                markDirtyMonth(mRow.month_key);
+              }
+            }
+          }
+        }
+      }
+      if (hasTitles) {
+        for (const [nativeId, rawTitle] of sessionTitlesMap.entries()) {
+          const title = String(rawTitle || '').trim();
+          if (!nativeId || !title) continue;
+          if (hasLinks && nativeToThreadMap.get(nativeId)?.threadId) continue;
+          const res = updateUnlinkedTitleStmt.run(title, nativeId, title);
+          if (res.changes > 0) {
+            changed += res.changes;
+            if (dirtyLocalMonths !== null) {
+              for (const mRow of sessionLocalMonthsStmt.all(nativeId)) {
+                markDirtyMonth(mRow.month_key);
+              }
             }
           }
         }

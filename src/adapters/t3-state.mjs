@@ -177,13 +177,18 @@ export function createT3StateAdapter(paths) {
           scheduleIdleClose();
           return sharedConn;
         }
-      } catch {}
+      } catch (err) {
+        if (isSqliteBusyError(err)) {
+          closeSharedDb();
+          throw err;
+        }
+      }
     }
     closeSharedDb();
     const db = new DatabaseSync(paths.stateDbPath, { readOnly: true });
     try {
-      // Fail fast on SQLITE_BUSY so an exclusive writer on T3 Code's statev2.sqlite never stalls /api/health
-      db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 0;');
+      // Short busy_timeout (8ms -> ~4 retries over ~150-170ms wall-clock on Windows) absorbs brief WAL checkpoint/writer contention while failing fast (<300ms) under an exclusive lock
+      db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 8;');
       const schemaVersionStmt = db.prepare('PRAGMA schema_version');
       const schemaVersion = schemaVersionStmt.get()?.schema_version;
       const tables = getExistingTables(db);
@@ -265,6 +270,7 @@ export function createT3StateAdapter(paths) {
       nativeToThread: new Map(),
       threadToNatives: new Map(),
       providerThreadToNative: new Map(),
+      subagentToParent: new Map(),
       latestThreadId: null,
       recentThreads: []
     });
@@ -273,9 +279,11 @@ export function createT3StateAdapter(paths) {
       const result = withReadOnlyConn(({ db, tables }) => {
         // Allocate fresh maps per attempt so a retry after error never retains partial rows
         const threadsById = new Map();
+        const deletedTitles = new Map();
         const nativeToThread = new Map();
         const threadToNatives = new Map();
         const providerThreadToNative = new Map();
+        const subagentToParent = new Map();
 
         if (tables.has('orchestration_v2_projection_threads')) {
           const cols = getTableColumns(db, 'orchestration_v2_projection_threads');
@@ -284,10 +292,13 @@ export function createT3StateAdapter(paths) {
           const rows = db.prepare(`
             SELECT ${env} AS environment_id, ${project} AS project_id, thread_id, title, default_provider, provider_instance_id, updated_at, archived_at, deleted_at
             FROM orchestration_v2_projection_threads
-            WHERE deleted_at IS NULL
             ORDER BY updated_at DESC
           `).all();
           for (const r of rows) {
+            if (r.deleted_at) {
+              if (r.title) deletedTitles.set(r.thread_id, r.title);
+              continue;
+            }
             threadsById.set(r.thread_id, {
               threadId: r.thread_id,
               title: r.title || '未命名会话',
@@ -298,6 +309,53 @@ export function createT3StateAdapter(paths) {
               updatedAtMs: isoToMs(r.updated_at) || 0,
               archived: Boolean(r.archived_at)
             });
+          }
+        }
+
+        if (tables.has('orchestration_v2_projection_subagents')) {
+          const cols = getTableColumns(db, 'orchestration_v2_projection_subagents');
+          if (cols.has('child_thread_id') && cols.has('thread_id')) {
+            const subRows = db.prepare(`
+              SELECT child_thread_id, thread_id
+              FROM orchestration_v2_projection_subagents
+              WHERE child_thread_id IS NOT NULL AND child_thread_id != '' AND thread_id IS NOT NULL AND thread_id != ''
+            `).all();
+            for (const r of subRows) {
+              if (r.child_thread_id !== r.thread_id && !subagentToParent.has(r.child_thread_id)) {
+                subagentToParent.set(r.child_thread_id, r.thread_id);
+              }
+            }
+          }
+        }
+
+        const resolveRootParentThreadId = (tid) => {
+          let cur = tid;
+          const seen = new Set();
+          while (cur && subagentToParent.has(cur) && !seen.has(cur) && seen.size < 10) {
+            seen.add(cur);
+            cur = subagentToParent.get(cur);
+          }
+          return cur && cur !== tid ? cur : null;
+        };
+
+        const resolveThreadDisplayTitle = (tid) => {
+          const rawTitle = threadsById.get(tid)?.title || deletedTitles.get(tid) || '';
+          const parentId = resolveRootParentThreadId(tid);
+          if (!parentId) return rawTitle;
+          const parentTitle = threadsById.get(parentId)?.title || deletedTitles.get(parentId) || '';
+          if (!rawTitle || rawTitle === '未命名会话') return parentTitle || rawTitle;
+          if (parentTitle && !rawTitle.includes(parentTitle)) {
+            return `${parentTitle} · ${rawTitle}`;
+          }
+          return rawTitle;
+        };
+
+        for (const [tid, meta] of threadsById.entries()) {
+          const parentId = resolveRootParentThreadId(tid);
+          if (parentId) {
+            meta.parentThreadId = parentId;
+            const enrichedTitle = resolveThreadDisplayTitle(tid);
+            if (enrichedTitle) meta.title = enrichedTitle;
           }
         }
 
@@ -315,12 +373,13 @@ export function createT3StateAdapter(paths) {
             if (!nativeId) continue;
             const accountId = r.provider_instance_id || r.provider || r.driver || 'unknown';
             const driver = r.driver || r.provider || 'unknown';
-            const threadMeta = threadsById.get(r.thread_id);
+            const parentThreadId = r.thread_id ? resolveRootParentThreadId(r.thread_id) : null;
             const entry = {
               providerThreadId: r.provider_thread_id,
               nativeSessionId: nativeId,
               threadId: r.thread_id || null,
-              title: threadMeta?.title || '',
+              parentThreadId,
+              title: r.thread_id ? resolveThreadDisplayTitle(r.thread_id) : '',
               accountId,
               driver,
               status: r.status || ''
@@ -354,14 +413,14 @@ export function createT3StateAdapter(paths) {
             for (const item of imported) {
               const nativeId = String(item?.providerSessionId || '').trim();
               if (!nativeId) continue;
-              const threadMeta = threadsById.get(r.thread_id);
               const accountId = item.providerInstanceId || r.provider_instance_id || r.provider_name || 'codex';
               const driver = item.provider || r.provider_name || 'codex';
               const entry = {
                 providerThreadId: '',
                 nativeSessionId: nativeId,
                 threadId: r.thread_id,
-                title: threadMeta?.title || '',
+                parentThreadId: r.thread_id ? resolveRootParentThreadId(r.thread_id) : null,
+                title: r.thread_id ? resolveThreadDisplayTitle(r.thread_id) : '',
                 accountId,
                 driver,
                 filePath: item.filePath || ''
@@ -391,7 +450,7 @@ export function createT3StateAdapter(paths) {
         }
         if (!latestThreadId) latestThreadId = threadsById.keys().next().value || null;
 
-        return { dbUnavailable: !tables.has('orchestration_v2_projection_threads'), threadsById, nativeToThread, threadToNatives, providerThreadToNative, latestThreadId, recentThreads };
+        return { dbUnavailable: !tables.has('orchestration_v2_projection_threads'), threadsById, nativeToThread, threadToNatives, providerThreadToNative, subagentToParent, latestThreadId, recentThreads };
       });
 
       if (!result) {

@@ -12,8 +12,11 @@ import {
 import { antigravityInstanceHash } from '../core/paths.mjs';
 import { normalizeModelIdentity } from '../core/pricing.mjs';
 import { computeTurnCacheHit, summarizeThreadUsageMetrics } from '../analytics/usage-metrics.mjs';
+import { isUserCanceledError } from '../analytics/error-alerts.mjs';
 
-const ANTIGRAVITY_PARSE_VERSION = 'v2';
+export { isUserCanceledError };
+
+const ANTIGRAVITY_PARSE_VERSION = 'v3';
 
 function dbStamp(dbPath) {
   return ANTIGRAVITY_PARSE_VERSION + '|' + [dbPath, `${dbPath}-wal`].map(p => {
@@ -40,6 +43,7 @@ function pickStepTimestampMs(stepTime, { preferEnd = false } = {}) {
 export function classifyErrorCode(raw = '') {
   const text = String(raw || '').replace(/\s+/g, ' ').trim();
   if (!text) return '';
+  if (isUserCanceledError(text)) return 'canceled';
   if (/\b429\b|resource_exhausted|rate\s*limit|too\s+many\s+requests|quota/i.test(text)) return 'rate-limit';
   if (/\b403\b|permission_denied|permission denied|权限受限/i.test(text)) return 'region';
   if (/unexpected\s+eof|\beof\b|connection\s+reset|broken\s+pipe/i.test(text)) return 'eof';
@@ -134,6 +138,108 @@ export function decodeAntigravityGeneration(bytes) {
 }
 
 const decodedDbCache = new Map();
+const summariesDbCache = new Map();
+
+function cleanTitleText(raw = '', maxLen = 80) {
+  const s = String(raw || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s || s === 'null' || s === 'undefined') return '';
+  return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+}
+
+export function readAntigravityConversationSummaries(acpDir) {
+  if (!acpDir) return new Map();
+  const sumPath = join(acpDir, 'conversation_summaries.db');
+  if (!existsSync(sumPath)) return new Map();
+  const stamp = dbStamp(sumPath);
+  const cached = summariesDbCache.get(sumPath);
+  if (cached && cached.stamp === stamp) return cached.value;
+
+  const map = new Map();
+  let db;
+  try {
+    db = new DatabaseSync(sumPath, { readOnly: true });
+    db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 500;');
+    const tables = new Set(
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(r => r.name)
+    );
+    if (tables.has('conversation_summaries')) {
+      const cols = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map(c => c.name));
+      if (cols.has('conversation_id')) {
+        const sel = [
+          'conversation_id',
+          cols.has('title') ? 'title' : "'' AS title",
+          cols.has('preview') ? 'preview' : "'' AS preview",
+          cols.has('agent_name') ? 'agent_name' : "'' AS agent_name",
+          cols.has('parent_conversation_id') ? 'parent_conversation_id' : "'' AS parent_conversation_id"
+        ].join(', ');
+        for (const row of db.prepare(`SELECT ${sel} FROM conversation_summaries`).all()) {
+          const cid = String(row.conversation_id || '').trim();
+          if (!cid) continue;
+          map.set(cid, {
+            title: cleanTitleText(row.title, 120),
+            preview: cleanTitleText(row.preview, 72),
+            agentName: cleanTitleText(row.agent_name, 48),
+            parentConversationId: String(row.parent_conversation_id || '').trim()
+          });
+        }
+      }
+    }
+    summariesDbCache.set(sumPath, { stamp, value: map });
+    if (summariesDbCache.size > 16) {
+      summariesDbCache.delete(summariesDbCache.keys().next().value);
+    }
+    return map;
+  } catch {
+    return cached?.value || map;
+  } finally {
+    try { db?.close(); } catch {}
+  }
+}
+
+export function resolveAntigravitySessionMeta(nativeSessionId, threadIndex, summaries) {
+  const direct = threadIndex?.nativeToThread?.get(nativeSessionId) || null;
+  const summary = summaries?.get(nativeSessionId) || null;
+
+  let ancestorLink = null;
+  let ancestorSummaryTitle = '';
+  if (!direct && summary?.parentConversationId) {
+    const visited = new Set([nativeSessionId]);
+    let cur = summary.parentConversationId;
+    while (cur && !visited.has(cur) && visited.size <= 10) {
+      visited.add(cur);
+      const hit = threadIndex?.nativeToThread?.get(cur);
+      if (hit) {
+        ancestorLink = hit;
+        break;
+      }
+      const pSum = summaries?.get(cur);
+      if (!ancestorSummaryTitle && pSum?.title) {
+        ancestorSummaryTitle = pSum.title;
+      }
+      cur = pSum?.parentConversationId || '';
+    }
+  }
+
+  const directTitle = cleanTitleText(direct?.title, 160);
+  const parentTitle = cleanTitleText(ancestorLink?.title || ancestorSummaryTitle, 120);
+  const selfLabel = summary?.agentName || summary?.title || '';
+
+  let title = directTitle;
+  if (!title) {
+    if (parentTitle && selfLabel && !parentTitle.includes(selfLabel) && !selfLabel.includes(parentTitle)) {
+      title = `${parentTitle} · ${selfLabel}`;
+    } else {
+      title = parentTitle || selfLabel || summary?.preview || '';
+    }
+  }
+
+  const focusThreadId = direct?.parentThreadId || direct?.threadId || ancestorLink?.parentThreadId || ancestorLink?.threadId || null;
+  return {
+    threadId: direct?.threadId || null,
+    title,
+    focusThreadId
+  };
+}
 
 export function readAntigravityConversationDb(dbPath) {
   if (!dbPath || !existsSync(dbPath)) return null;
@@ -278,6 +384,8 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
         continue;
       }
 
+      const summaries = readAntigravityConversationSummaries(inst.acpDir);
+
       for (const file of files) {
         const nativeSessionId = file.slice(0, -3);
         const fullPath = join(inst.convDir, file);
@@ -294,9 +402,9 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
         }
         malformedBySource.set(sourceKey, parsed.malformedGenerations || 0);
 
-        const threadLink = threadIndex.nativeToThread.get(nativeSessionId);
-        const t3ThreadId = threadLink?.threadId || null;
-        const t3ThreadTitle = threadLink?.title || '';
+        const resolvedMeta = resolveAntigravitySessionMeta(nativeSessionId, threadIndex, summaries);
+        const t3ThreadId = resolvedMeta.threadId;
+        const t3ThreadTitle = resolvedMeta.title;
 
         const knownExecEnum = parsed.generations.find(g => g.executionModelEnum)?.executionModelEnum || null;
         const compactSteps = parsed.compactionStepIndices.slice().sort((a, b) => a - b);
@@ -378,7 +486,9 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
           });
 
           const primaryError = g.error || g.retryErrors.join(' | ') || '';
-          const status = g.error ? 'error' : 'success';
+          const canceledByUser = Boolean(g.error) && isUserCanceledError(g.error);
+          const status = canceledByUser ? 'canceled' : (g.error ? 'error' : 'success');
+          const outcomeKnown = !canceledByUser;
           // For failed Antigravity generations, chat[17] includes the final failed attempt itself.
           const retries = g.error
             ? Math.max(g.retries, Math.max(0, g.retryErrors.length - 1))
@@ -414,9 +524,9 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
             costUsd: cost.costUsd,
             savedUsd: cost.savedUsd,
             status,
-            outcomeKnown: true,
+            outcomeKnown,
             retries,
-            errorCode: classifyErrorCode(primaryError),
+            errorCode: canceledByUser ? 'canceled' : classifyErrorCode(primaryError),
             errorText: primaryError.slice(0, 1000),
             compactionBefore
           });
@@ -475,7 +585,7 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
         : (g.ttftMs ?? g.streamingMs ?? null);
       return {
         executionId: g.executionId,
-        status: g.error ? 'error' : 'success',
+        status: g.error ? (isUserCanceledError(g.error) ? 'canceled' : 'error') : 'success',
         inputTokens: g.inputTokens,
         cacheReadTokens: g.cacheReadTokens,
         cacheWriteTokens: 0,
@@ -529,9 +639,50 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
     };
   }
 
+  function collectSessionTitles(threadIndex = null) {
+    const titles = new Map();
+    const providerInstances = t3State.readProviderInstances?.() || new Map();
+    const discovered = discoverAntigravityInstances(paths, providerInstances);
+    if (!discovered.ok) return titles;
+    const idx = threadIndex || t3State.readThreadIndex?.() || { nativeToThread: new Map() };
+    for (const inst of discovered.instances) {
+      const summaries = readAntigravityConversationSummaries(inst.acpDir);
+      for (const nativeSessionId of summaries.keys()) {
+        if (idx.nativeToThread?.has(nativeSessionId)) continue;
+        const meta = resolveAntigravitySessionMeta(nativeSessionId, idx, summaries);
+        if (meta.title && !titles.has(nativeSessionId)) {
+          titles.set(nativeSessionId, meta.title);
+        }
+      }
+    }
+    return titles;
+  }
+
+  function resolveFocusThreadId(nativeSessionId, threadIndex = null) {
+    const sid = String(nativeSessionId || '').trim();
+    if (!sid) return null;
+    const idx = threadIndex || t3State.readThreadIndex?.() || { nativeToThread: new Map() };
+    const direct = idx.nativeToThread?.get(sid);
+    if (direct?.parentThreadId || direct?.threadId) {
+      return direct.parentThreadId || direct.threadId;
+    }
+    const providerInstances = t3State.readProviderInstances?.() || new Map();
+    const discovered = discoverAntigravityInstances(paths, providerInstances);
+    if (!discovered.ok) return null;
+    for (const inst of discovered.instances) {
+      const summaries = readAntigravityConversationSummaries(inst.acpDir);
+      if (!summaries.has(sid)) continue;
+      const meta = resolveAntigravitySessionMeta(sid, idx, summaries);
+      if (meta.focusThreadId) return meta.focusThreadId;
+    }
+    return null;
+  }
+
   return {
     syncAll,
     readLiveContext,
+    collectSessionTitles,
+    resolveFocusThreadId,
     getDiagnostics: () => ({
       malformedGenerations: [...malformedBySource.values()].reduce((a, b) => a + b, 0)
     })

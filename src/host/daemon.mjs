@@ -744,10 +744,35 @@ export async function startDaemon({
       case 'resolveErrors': return ctx.engine.resolveErrors(params || {});
       case 'testAlert': return ctx.engine.testAlert();
       case 'focusThread': {
+        const rawThreadId = String(params?.threadId || '').trim();
+        const rawNativeId = String(params?.nativeSessionId || '').trim();
+        if (rawThreadId.startsWith('remote:')) {
+          return { ok: false, focused: false, method: '', reason: '该对话来自远端电脑，无法在本地切换' };
+        }
+        const t3Idx = ctx.t3State.readThreadIndex();
+        let targetThreadId = rawThreadId;
+        if (targetThreadId && t3Idx.subagentToParent?.has(targetThreadId)) {
+          let cur = targetThreadId;
+          const seen = new Set();
+          while (cur && t3Idx.subagentToParent.has(cur) && !seen.has(cur) && seen.size < 10) {
+            seen.add(cur);
+            cur = t3Idx.subagentToParent.get(cur);
+          }
+          if (cur) targetThreadId = cur;
+        }
+        if (!targetThreadId && rawNativeId) {
+          const direct = t3Idx.nativeToThread?.get(rawNativeId);
+          targetThreadId = direct?.parentThreadId || direct?.threadId
+            || ctx.antigravityAdapter.resolveFocusThreadId?.(rawNativeId, t3Idx)
+            || '';
+        }
+        if (!targetThreadId) {
+          return { ok: false, focused: false, method: '', reason: '未关联到可跳转的 T3 Code 对话' };
+        }
         if (t3WindowState.hidden && isTrayWindowControllerReady()) {
           await handleT3WindowAction({ action: 'show', reason: 'focus-thread' });
         }
-        return cdpHost?.focusThread({ threadId: params.threadId, environmentId: ctx.t3State.readThreadIndex().threadsById.get(params.threadId)?.environmentId }) || { ok: false, focused: false, reason: 'T3 Code 未处于吸附状态' };
+        return cdpHost?.focusThread({ threadId: targetThreadId, environmentId: t3Idx.threadsById.get(targetThreadId)?.environmentId }) || { ok: false, focused: false, reason: 'T3 Code 未处于吸附状态' };
       }
       case 'hideT3Window':
         return handleT3WindowAction({ action: 'hide', reason: params?.reason || 'close-intercepted' });

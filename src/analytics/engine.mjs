@@ -1,4 +1,4 @@
-import { createErrorAlerts } from './error-alerts.mjs';
+import { createErrorAlerts, isCanceledRequest } from './error-alerts.mjs';
 import { buildErrorInsights, isErrorResolved } from './error-insights.mjs';
 import { buildRequestLedger } from './request-ledger.mjs';
 import { resolveDateRange } from './weekly-window.mjs';
@@ -71,6 +71,7 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
     const relatedKeys = new Set(keySet || []);
     const incidentIds = [];
     for (const r of allRequests) {
+      if (isCanceledRequest(r)) continue;
       if (r.status !== 'error' && !(r.retries > 0)) continue;
       if (keySet && !keySet.has(String(r.t3ThreadId || '')) && !keySet.has(String(r.nativeSessionId || ''))) continue;
       if (Number.isFinite(r.timestampMs) && r.timestampMs > maxTs) maxTs = r.timestampMs;
@@ -247,6 +248,7 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
         if (hasIndexedAlertQueries) continue;
         break;
       }
+      if (isCanceledRequest(row)) continue;
       if (row.status === 'error' || (row.retries > 0 && ['region','rate-limit'].includes(row.errorCode))) {
         if (!isErrorResolved(row, ackTsMs, resolvedState)) events.push(row);
       }
@@ -361,9 +363,27 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
       try { antigravityAdapter.syncAll(); } catch {}
       try { codexAdapter.syncAll(); } catch {}
       // Reconcile stored requests whenever T3 Code resolves nativeSessionId -> t3ThreadId (fixes P1 #3)
+      // and backfill readable titles for Antigravity native subagents & Codex standalone sessions.
       try {
-        const idx = t3State.readThreadIndex();
-        store.syncThreadLinks(idx.nativeToThread);
+        const idx = t3State.readThreadIndex?.() || { nativeToThread: new Map() };
+        const sessionTitles = new Map();
+        try {
+          const agyTitles = antigravityAdapter.collectSessionTitles?.(idx);
+          if (agyTitles) {
+            for (const [sid, title] of agyTitles.entries()) {
+              if (title) sessionTitles.set(sid, title);
+            }
+          }
+        } catch {}
+        try {
+          const codexTitles = codexAdapter.collectSessionTitles?.(idx);
+          if (codexTitles) {
+            for (const [sid, title] of codexTitles.entries()) {
+              if (title && !sessionTitles.has(sid)) sessionTitles.set(sid, title);
+            }
+          }
+        } catch {}
+        store.syncThreadLinks?.(idx.nativeToThread, sessionTitles);
       } catch {}
     };
     if (nonBlocking && typeof store.runNonBlockingWrite === 'function') {
@@ -413,12 +433,19 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
       }
       mEntry.requests++;
       const sKey = r.t3ThreadId || r.nativeSessionId;
-      if (sKey && !sessionsMap.has(sKey)) {
-        sessionsMap.set(sKey, {
-          id: sKey,
-          title: r.t3ThreadTitle || r.nativeSessionId.slice(0, 16),
-          accountId: r.accountId
-        });
+      if (sKey) {
+        const existingSession = sessionsMap.get(sKey);
+        if (!existingSession) {
+          sessionsMap.set(sKey, {
+            id: sKey,
+            title: r.t3ThreadTitle || r.nativeSessionId.slice(0, 16),
+            hasTitle: Boolean(r.t3ThreadTitle),
+            accountId: r.accountId
+          });
+        } else if (!existingSession.hasTitle && r.t3ThreadTitle) {
+          existingSession.title = r.t3ThreadTitle;
+          existingSession.hasTitle = true;
+        }
       }
     }
     const machines = [...machinesMap.values()].sort((a, b) =>
@@ -465,7 +492,7 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
    * Respects `allowFallback: false` for desktop injected client (fixes P1 #2).
    */
   function readThreadSnapshot(requestedThreadId, { now, allowFallback }) {
-    syncAll();
+    syncAll({ nonBlocking: true });
     const execution = t3State.readThreadExecution(requestedThreadId, now, { allowFallback });
     const quotas = quotaAdapter.readAllQuotas(now);
 
@@ -590,6 +617,7 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
     const resolvedState = getResolvedState();
     const threadErrors = execution?.threadId && !execution.unresolved
       ? (store.listThreadIncidents?.(execution.threadId, (execution.natives || []).map(n => n.nativeSessionId), now - 1800000) || [])
+          .filter(r => !isCanceledRequest(r))
           .map(r => ({ ...r, resolved: isErrorResolved(r, ackTsMs, resolvedState) }))
       : [];
     return {updatedAtMs: now, thread: execution, context: liveContext, quotas, threadErrors,
@@ -598,7 +626,7 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
 
   function getLocalCommonShell({ now = Date.now(), execution = null, quotas } = {}) {
     if (!quotas) {
-      syncAll();
+      syncAll({ nonBlocking: true });
       quotas = quotaAdapter.readAllQuotas(now);
     }
     const cfg = settings.get();
@@ -721,7 +749,7 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
       bucket.requests++;
       bucket.totalTokens += (r.inputTokens || 0) + (r.cacheReadTokens || 0) + (r.cacheWriteTokens || 0) + (r.outputTokens || 0);
       bucket.costUsd += (r.costUsd || 0);
-      if (r.status === 'error') bucket.errors++;
+      if (r.status === 'error' && !isCanceledRequest(r)) bucket.errors++;
     }
 
     const resolvedState = getResolvedState();

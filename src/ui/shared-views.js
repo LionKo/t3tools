@@ -169,6 +169,7 @@ const ERROR_CODE_LABELS = {
   eof: '连接中断 (EOF)',
   connection: '网络异常',
   region: '权限/地区受限',
+  canceled: '已取消',
   other: '其他错误'
 };
 
@@ -191,7 +192,7 @@ const PT_SHARED_CSS = `
 .pt-led-req h3{display:flex;gap:10px;align-items:center}.pt-led-req pre{padding:10px;background:var(--pt-surface)}
 .pt-led-root *{box-sizing:border-box}.pt-led-root small{color:var(--pt-muted);font-size:11px}.pt-led-tools,.pt-led-tools>div,.pt-led-bar,.pt-led-head,.pt-led-pager{display:flex;align-items:center;flex-wrap:wrap;gap:7px}.pt-led-tools{margin-bottom:12px}.pt-led-tools label,.pt-led-bar span{font-size:12px;color:var(--pt-muted)}.pt-led-tools select{max-width:175px}.pt-led-tools input{flex:1;min-width:180px}.pt-led-root button{cursor:pointer}.pt-led-root button.on{background:var(--pt-surface);color:var(--pt-accent);border-color:var(--pt-accent)}.pt-led-root button:disabled{opacity:.45;cursor:default}
 .pt-led-segs{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:7px;background:var(--pt-surface);border:1px solid var(--pt-border)}.pt-led-segs button{border:0;background:transparent;padding:3px 9px;border-radius:5px;color:var(--pt-muted)}.pt-led-segs button.on{background:var(--pt-card);color:var(--pt-fg);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.2)}
-.pt-led-strip,.pt-led-trend,.pt-led-speed,.pt-led-vias,.pt-led-box,.pt-led-wrap{border:1px solid var(--pt-border);border-radius:var(--pt-radius,10px);background:var(--pt-card);margin-bottom:12px}.pt-led-strip{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr) minmax(0,.82fr) minmax(0,1.05fr) minmax(0,1.18fr);overflow:hidden}.pt-led-strip>div{padding:9px 11px;min-width:0;border-inline-end:1px solid var(--pt-border);transition:background-color .14s ease}.pt-led-strip>div:last-child{border-inline-end:0}.pt-led-strip>div[data-pt-ov-jump]{cursor:pointer}.pt-led-strip>div[data-pt-ov-jump]:hover{background:color-mix(in srgb,var(--pt-accent) 6%,var(--pt-card))}.pt-led-strip strong,.pt-led-strip small{display:block}.pt-led-strip strong{font-size:19px;line-height:1.2;letter-spacing:-.025em;margin:2px 0 3px;white-space:nowrap}.pt-led-strip small{line-height:1.35}.pt-led-cost,.duration-fast,.pt-led-st.success{color:var(--pt-success)}.duration-slow{color:var(--pt-warning)}.duration-long,.pt-led-st.error,.pt-led-jump[data-pt-led-jump=error],.pt-led-jump[data-pt-ov-jump=error]{color:var(--pt-danger)}.pt-led-root .pt-led-jump{background:none;border:0;padding:0;font-size:inherit;text-decoration:underline dotted;color:inherit;cursor:pointer}.pt-led-root .pt-led-jump:hover{color:var(--pt-accent)}.pt-led-meter{height:5px;border-radius:3px;overflow:hidden;background:var(--pt-surface);margin-top:6px}.pt-led-meter i,.pt-led-hscroll i{display:block;height:100%;background:var(--pt-success)}
+.pt-led-strip,.pt-led-trend,.pt-led-speed,.pt-led-vias,.pt-led-box,.pt-led-wrap{border:1px solid var(--pt-border);border-radius:var(--pt-radius,10px);background:var(--pt-card);margin-bottom:12px}.pt-led-strip{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr) minmax(0,.82fr) minmax(0,1.05fr) minmax(0,1.18fr);overflow:hidden}.pt-led-strip>div{padding:9px 11px;min-width:0;border-inline-end:1px solid var(--pt-border);transition:background-color .14s ease}.pt-led-strip>div:last-child{border-inline-end:0}.pt-led-strip>div[data-pt-ov-jump]{cursor:pointer}.pt-led-strip>div[data-pt-ov-jump]:hover{background:color-mix(in srgb,var(--pt-accent) 6%,var(--pt-card))}.pt-led-strip strong,.pt-led-strip small{display:block}.pt-led-strip strong{font-size:19px;line-height:1.2;letter-spacing:-.025em;margin:2px 0 3px;white-space:nowrap}.pt-led-strip small{line-height:1.35}.pt-led-cost,.duration-fast,.pt-led-st.success{color:var(--pt-success)}.pt-led-st.canceled{color:var(--pt-muted)}.duration-slow{color:var(--pt-warning)}.duration-long,.pt-led-st.error,.pt-led-jump[data-pt-led-jump=error],.pt-led-jump[data-pt-ov-jump=error]{color:var(--pt-danger)}.pt-led-root .pt-led-jump{background:none;border:0;padding:0;font-size:inherit;text-decoration:underline dotted;color:inherit;cursor:pointer}.pt-led-root .pt-led-jump:hover{color:var(--pt-accent)}.pt-led-meter{height:5px;border-radius:3px;overflow:hidden;background:var(--pt-surface);margin-top:6px}.pt-led-meter i,.pt-led-hscroll i{display:block;height:100%;background:var(--pt-success)}
 .pt-ov-root{display:flex;flex-direction:column;gap:12px}.pt-ov-root .pt-led-strip,.pt-ov-root .pt-led-trend{margin-bottom:0}.pt-cycle-pill{appearance:none;border:1px solid var(--pt-border);background:var(--pt-card);color:var(--pt-fg);border-radius:999px;padding:2px 9px;font:inherit;font-size:11px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;transition:border-color .14s ease,background-color .14s ease}.pt-cycle-pill:hover{border-color:var(--pt-accent);background:color-mix(in srgb,var(--pt-accent) 10%,var(--pt-card))}.pt-quota-chip.active{border-color:var(--pt-accent);background:color-mix(in srgb,var(--pt-accent) 14%,var(--pt-surface));box-shadow:0 0 0 1px color-mix(in srgb,var(--pt-accent) 30%,transparent)}.pt-ov-hint{font-size:11px;color:var(--pt-muted);margin-inline-start:6px}.pt-led-head-card{border:1px solid var(--pt-border);border-radius:var(--pt-radius,10px);background:var(--pt-card);margin-bottom:10px}.pt-model-link{appearance:none;border:0;background:none;padding:0;color:var(--pt-fg);font:inherit;font-weight:700;cursor:pointer;text-align:left;text-decoration:underline dotted transparent;transition:color .14s ease,text-decoration-color .14s ease}.pt-model-link:hover{color:var(--pt-accent);text-decoration-color:var(--pt-accent)}.pt-sort-th{appearance:none;border:0;background:none;padding:0;color:inherit;font:inherit;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:3px}.pt-sort-th:hover,.pt-sort-th.on{color:var(--pt-fg)}
 .pt-led-bar,.pt-led-head,.pt-led-speed h4{padding:9px 12px}.pt-led-bar span,.pt-led-head small:first-of-type{margin-inline-start:auto}.pt-led-body{display:grid;grid-template-columns:minmax(0,1fr) 272px;border-top:1px solid var(--pt-border)}.pt-led-chart{height:236px;position:relative}.pt-led-chart svg{display:block;width:100%;height:100%;font:11px var(--pt-font-sans);fill:var(--pt-muted)}.pt-led-hit{fill:transparent;cursor:pointer}.pt-led-hit:hover,.pt-led-hit.selected{fill:var(--pt-accent);fill-opacity:.14}.pt-led-tip{position:absolute;z-index:4;background:var(--pt-card);padding:8px 10px;border:1px solid var(--pt-border);border-radius:8px;box-shadow:var(--pt-shadow);pointer-events:none;font-size:11px;max-width:100%;max-height:100%;overflow:hidden}
 .pt-led-rank{height:0;min-height:100%;overflow-y:auto;border-left:1px solid var(--pt-border);padding:5px}.pt-led-rank.more-below{mask-image:linear-gradient(#000 92%,transparent)}.pt-led-rank.more-above{mask-image:linear-gradient(transparent,#000 8%)}.pt-led-rank.more-above.more-below{mask-image:linear-gradient(transparent,#000 8%,#000 92%,transparent)}.pt-led-rank button{display:grid;width:100%;grid-template-columns:minmax(0,1fr) auto;gap:4px;text-align:left;padding:7px;border-radius:7px;background:none;border:0;color:inherit}.pt-led-rank b{color:var(--sw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pt-led-rank i,.pt-led-rank small{grid-column:span 2}.pt-led-rank i{height:3px;background:var(--sw);border-radius:4px}.pt-led-rank button:hover,.pt-led tbody tr:hover{background:var(--pt-surface)}
@@ -4918,7 +4919,7 @@ function renderModelsAnalysisHtml(data, uiState = {}) {
 }
 
 const ledLabels = { antigravity:'Antigravity 对话库',codex:'Codex Rollout',t3scan:'T3 扫描缓存',other:'其他来源' };
-const ledStatus = r => ({success:'成功',error:'失败',recorded:'已记录'}[r.status] || '未知');
+const ledStatus = r => ({success:'成功',error:'失败',canceled:'已取消',recorded:'已记录'}[r.status] || '未知');
 const ledPct = n => n == null ? '—' : (n>99.94 && n<100 ? Math.min(99.99,n).toFixed(2) : n.toFixed(1))+'%';
 const ledBtn = (key,val,label,on=false,extra='') => '<button type="button" class="pt-btn '+(on?'on ':'')+extra+'" data-pt-led-'+key+'="'+esc(val)+'">'+label+'</button>';
 const ledSpeedParts = s => ['decode','floor'].filter(k=>s[k+'N']).sort((a,b)=>s[b+'N']-s[a+'N']).map(k=>({
@@ -5061,8 +5062,9 @@ function renderRequestsTableCardHtml(data,s={}) {
     const ttft=r.ttftMs!=null?'首字响应 '+fmtDuration(r.ttftMs)+(r.streamingMs!=null?' · 流式生成 '+fmtDuration(r.streamingMs):''):'当前数据源无首字计时';
     const source={antigravity:'AG',codex:'CX',t3scan:'扫描缓存'}[r.sourceGroup] || '其他';
     const whereMeta = [source, r.role, multiMachine ? (r.machineLabel || (r.isRemote ? r.machineId : '本机')) : ''].filter(Boolean).join(' · ');
+    const reqSessionTitle = formatSessionDisplayTitle(r.t3ThreadTitle, r.t3ThreadId || r.nativeSessionId || '', { isRemote: Boolean(r.isRemote), machineLabel: r.machineLabel || '' });
     const values=[esc(fmtTime(r.timestampMs)), '<i class="pt-led-dot '+(r.providerDriver==='codex'?'cx':'')+'"></i>'+esc(r.accountId)+' <small>'+esc(whereMeta)+'</small>',
-      esc(r.modelId),esc(r.effort || '—'),esc(r.t3ThreadTitle || r.nativeSessionId?.slice(0,14) || '—'),fmtTokens(r.inputTokens),fmtTokens(r.outputTokens),fmtTokens(r.cacheWriteTokens),fmtTokens(r.cacheReadTokens),ledPct(r.cacheHitPercent),fmtUsd(r.costUsd),fmtDuration(r.ttftMs),fmtDuration(r.durationMs),r.tps!=null?(r.tpsEstimated || r.tpsKind==='e2e-estimate'?'≥':'')+Math.round(r.tps)+' tok/s':'—',
+      esc(r.modelId),esc(r.effort || '—'),esc(reqSessionTitle || '—'),fmtTokens(r.inputTokens),fmtTokens(r.outputTokens),fmtTokens(r.cacheWriteTokens),fmtTokens(r.cacheReadTokens),ledPct(r.cacheHitPercent),fmtUsd(r.costUsd),fmtDuration(r.ttftMs),fmtDuration(r.durationMs),r.tps!=null?(r.tpsEstimated || r.tpsKind==='e2e-estimate'?'≥':'')+Math.round(r.tps)+' tok/s':'—',
       '<b class="pt-led-st '+esc(r.status)+'">● '+ledStatus(r)+'</b>'+[r.retries?'重试 '+r.retries:'',r.cacheAnomaly?.label,r.excludedCompaction?'压缩排除':''].filter(Boolean).map(b=>'<small>'+esc(b)+'</small>').join('')];
     const tip={2:r.modelRaw,4:r.t3ThreadTitle || r.nativeSessionId,6:'思考 '+fmtTokens(r.thinkingTokens),11:ttft,12:(r.durationMs ?? '—')+' ms · ≤10s 快 · 10–30s 中 · >30s 慢 · '+ttft,13:r.tpsKind==='generation'?'流式生成实测':r.tpsKind==='e2e-estimate'?'端到端耗时推算的速度下限':'暂无计时'};
     return '<tr tabindex="0" data-pt-led-row="'+i+'" class="'+(r.cacheAnomaly?'pt-row-anomaly':'')+'">'+cols.map(([,cls],j)=>'<td class="'+cls+(j===9 && r.cacheHitPercent!=null?' hit-'+(r.cacheHitPercent>=80?'high':r.cacheHitPercent>=40?'mid':'low'):'')+(j===12 && r.durationMs!=null?' duration-'+(r.durationMs<=10000?'fast':r.durationMs<=30000?'slow':'long'):'')+'" '+(j===12?'data-ttft="'+(r.ttftMs==null?'':'首字 '+fmtDuration(r.ttftMs))+'" ':'')+'title="'+esc(tip[j] ?? '')+'">'+values[j]+'</td>').join('')+'</tr>';
@@ -5087,7 +5089,7 @@ function ledDetail(r,p,data) {
   const pairs=[['时间',new Date(r.timestampMs).toLocaleString()],['计费时间',r.billingTsMs!=null?new Date(r.billingTsMs).toLocaleString():null],...(multiMachine?[['所属电脑',(r.machineLabel || r.machineId || '本机')+(r.isRemote?'（远端同步）':'（本机）')]]:[]),['渠道 / 账号',[r.providerDriver,r.accountId].join(' / ')],['数据来源',(ledLabels[r.sourceGroup] || '其他')+' · '+r.sourceKey],['模型 / 原始模型名',[r.modelId,r.modelRaw].join(' / ')],['推理强度 / 角色',[r.effort,r.role].filter(Boolean).join(' / ') || '—'],['所属会话',[r.t3ThreadTitle,r.t3ThreadId].filter(Boolean).join(' · ') || '—'],['原生会话 ID',r.nativeSessionId],['状态 / 重试',ledStatus(r)+' · '+r.retries+' 次重试'],['Token 拆解',[['输入',r.inputTokens],['输出',r.outputTokens],['缓存读',r.cacheReadTokens],['缓存写',r.cacheWriteTokens],['思考',r.thinkingTokens]].map(([k,v])=>k+' '+(v??'—')).join(' · ')],['上下文窗口',(r.contextUsedTokens??'—')+' / '+(r.contextMaxTokens??'—')+' · '+ledPct(r.contextMaxTokens && r.contextUsedTokens!=null?100*r.contextUsedTokens/r.contextMaxTokens:null)],['缓存命中率',ledPct(r.cacheHitPercent)],['缓存诊断',r.cacheAnomaly?r.cacheAnomaly.reason+' · 间隔 '+fmtDuration(r.cacheAnomaly.gapMs)+' · '+ledPct(r.cacheAnomaly.prevHit)+' → '+ledPct(r.cacheAnomaly.curHit)+' · 缓存 '+r.cacheAnomaly.prevCache+' → '+r.cacheAnomaly.curCache:r.excludedCompaction?'上下文压缩已排除':'—'],['参考费用 / 缓存节省',fmtUsd(r.costUsd)+' / '+fmtUsd(r.savedUsd)],['耗时拆解','总耗时 '+fmtDuration(r.durationMs)+' · 首字 '+fmtDuration(r.ttftMs)+' · 流式生成 '+fmtDuration(r.streamingMs)],['输出速度',r.tps!=null?(r.tpsEstimated?'≥':'')+r.tps+' tok/s · '+(r.tpsKind==='generation'?'流式生成实测':'端到端估算'):'—'],['请求 ID',r.id],['去重键',r.dedupeKey]];
   const canStep=j=>Boolean(p.items[j] || (j<0 ? p.page>1 : p.page<p.totalPages));
   const step=(j,label)=>'<button class="pt-btn" data-pt-led-row="'+j+'" '+(!canStep(j)?'disabled':'')+'>'+label+'</button>';
-  return '<article class="pt-led-req"><div class="pt-led-bar">'+ledBtn('back',1,'‹ 返回请求明细')+step(i-1,'← 上一条')+step(i+1,'下一条 →')+(r.t3ThreadId && !r.isRemote?errorButton('focus','前往 T3 Code 对话',{thread:r.t3ThreadId,title:r.t3ThreadTitle}):'')+(session?ledBtn('session',session,'筛选此会话'):'')+errorButton('copy','复制诊断摘要',{text:pairs.map(([k,v])=>k+' '+(v??'—')).concat(r.errorText || '').join('\n')})+'</div><h3>'+esc(r.modelId || r.modelRaw)+' <small class="pt-led-st '+esc(r.status)+'">● '+ledStatus(r)+(r.cacheAnomaly?.label?' · '+esc(r.cacheAnomaly.label):'')+'</small></h3><div class="pt-led-box"><dl class="pt-led-dl">'+pairs.map(([k,v])=>dt(k,v)).join('')+'</dl>'+((r.retries || r.status==='error')?'<h4>'+esc(ERROR_CODE_LABELS[r.errorCode] || r.errorCode || '错误信息')+'</h4><pre>'+esc(r.errorText || '未记录错误文本')+'</pre><p>健康替代模型 · '+esc(data?.errorInsights?.healthyAlternatives?.filter(m=>m!==r.modelId).join('、') || '暂无')+'</p>':'')+'</div></article>';
+  return '<article class="pt-led-req"><div class="pt-led-bar">'+ledBtn('back',1,'‹ 返回请求明细')+step(i-1,'← 上一条')+step(i+1,'下一条 →')+(!r.isRemote && (r.t3ThreadId || r.nativeSessionId)?errorButton('focus','前往 T3 Code 对话',{thread:r.t3ThreadId || '',native:r.nativeSessionId || '',title:r.t3ThreadTitle || session}):'')+(session?ledBtn('session',session,'筛选此会话'):'')+errorButton('copy','复制诊断摘要',{text:pairs.map(([k,v])=>k+' '+(v??'—')).concat(r.errorText || '').join('\n')})+'</div><h3>'+esc(r.modelId || r.modelRaw)+' <small class="pt-led-st '+esc(r.status)+'">● '+ledStatus(r)+(r.cacheAnomaly?.label?' · '+esc(r.cacheAnomaly.label):'')+'</small></h3><div class="pt-led-box"><dl class="pt-led-dl">'+pairs.map(([k,v])=>dt(k,v)).join('')+'</dl>'+((r.retries || r.status==='error' || r.status==='canceled')?'<h4>'+esc(ERROR_CODE_LABELS[r.errorCode] || r.errorCode || '错误信息')+'</h4><pre>'+esc(r.errorText || '未记录错误文本')+'</pre>'+(r.status==='canceled'?'':'<p>健康替代模型 · '+esc(data?.errorInsights?.healthyAlternatives?.filter(m=>m!==r.modelId).join('、') || '暂无')+'</p>'):'')+'</div></article>';
 }
 function renderRequestsViewHtml(data,s={}) {
   const row=s.detailId && data?.requests?.items?.find(r=>r.id===s.detailId);
@@ -6586,13 +6588,35 @@ function errorButton(action, text, attrs = {}, extraClass = '', disabled = false
   return '<button type="button" class="' + cls + '" data-error-action="' + action + '"' +
     (attrStr ? ' ' + attrStr : '') + (disabled ? ' disabled' : '') + '>' + esc(text) + '</button>';
 }
+function isOpaqueSessionId(value) {
+  const s = String(value || '').trim();
+  if (!s) return false;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) return true;
+  if (/^remote:[^:]+:[0-9a-f-]{16,}$/i.test(s)) return true;
+  if (/^thread:subagent:[0-9a-f]{8,}$/i.test(s)) return true;
+  if (/^[0-9a-f]{20,}$/i.test(s)) return true;
+  return false;
+}
+function formatSessionDisplayTitle(rawTitle, sessionId = '', { isRemote = false, machineLabel = '' } = {}) {
+  const title = String(rawTitle || '').trim();
+  const sid = String(sessionId || '').trim();
+  if (title && title !== sid && !isOpaqueSessionId(title)) return title;
+  if (title && !isOpaqueSessionId(title)) return title;
+  const rawId = sid || title;
+  if (!rawId) return '未命名对话';
+  const tail = rawId.includes(':') ? rawId.split(':').pop() : rawId;
+  const shortId = (tail || rawId).slice(0, 8);
+  const where = isRemote && machineLabel ? ` · ${machineLabel}` : '';
+  return `未关联对话${where} (${shortId})`;
+}
 function errorDiagnostic(r, data, { compact = false } = {}) {
   const isFailed = r.status === 'error';
   const isResolved = Boolean(r.resolved);
   const label = ERROR_CODE_LABELS[r.errorCode] || r.errorCode || '其他错误';
   const statusTag = isFailed ? `失败 · ${label}` : `重试恢复×${r.retries || 1} · ${label}`;
   const session = r.t3ThreadId || r.nativeSessionId || '';
-  const title = r.t3ThreadTitle || session;
+  const title = formatSessionDisplayTitle(r.t3ThreadTitle, session, { isRemote: Boolean(r.isRemote), machineLabel: r.machineLabel || '' });
+  const rawCopyTitle = r.t3ThreadTitle || session;
   const metadata = [fmtTime(r.timestampMs), r.accountId, r.modelRaw || r.modelId, r.t3ThreadId, r.nativeSessionId,
     isFailed ? '结果: 失败' : '结果: 重试后恢复', isResolved ? '处理状态: 已解决' : '', '重试 ' + (r.retries || 0), '耗时 ' + fmtDuration(r.durationMs), '首字 ' + fmtDuration(r.ttftMs)].filter(Boolean).join(' · ');
   const alternatives = (data?.errorInsights?.healthyAlternatives || []).filter(m => m !== r.modelId);
@@ -6608,14 +6632,14 @@ function errorDiagnostic(r, data, { compact = false } = {}) {
   const statusBadgeCls = isResolved ? 'pt-badge-muted' : isFailed ? 'pt-badge-err' : 'pt-badge-warn';
   const summaryHtml = compact
     ? `<summary title="展开查看完整报错与诊断">${esc(preview || '查看报错详情')}</summary>`
-    : `<summary title="点击展开完整报错与诊断"><span class="pt-mono pt-muted">${esc(fmtTime(r.timestampMs))}</span> · <strong class="pt-mono">${esc(r.modelId)}</strong> · <span>${esc(title)}</span> ${isResolved ? '<span class="pt-badge pt-badge-ok">已解决</span> ' : ''}<span class="pt-badge ${statusBadgeCls}">${esc(statusTag)}</span> <span class="pt-muted">${esc(preview)}</span></summary>`;
+    : `<summary title="点击展开完整报错与诊断"><span class="pt-mono pt-muted">${esc(fmtTime(r.timestampMs))}</span> · <strong class="pt-mono">${esc(r.modelId)}</strong> · <span title="${esc(rawCopyTitle)}">${esc(title)}</span> ${isResolved ? '<span class="pt-badge pt-badge-ok">已解决</span> ' : ''}<span class="pt-badge ${statusBadgeCls}">${esc(statusTag)}</span> <span class="pt-muted">${esc(preview)}</span></summary>`;
   return `<details class="pt-error-detail ${detailCls}">${summaryHtml}
     <pre>${esc(r.errorText || '未记录错误文本')}</pre>
     <div class="pt-error-detail-meta pt-mono">${esc(metadata)}</div>
     <div class="pt-error-detail-meta">${advice}</div>
     <div class="pt-error-detail-actions">
-      ${errorButton('copy','复制诊断摘要', { text: [metadata, title, statusTag, r.errorText].filter(Boolean).join('\n') })}
-      ${errorButton('focus','前往 T3 Code 对话',{ thread: r.t3ThreadId, title })}
+      ${errorButton('copy','复制诊断摘要', { text: [metadata, rawCopyTitle, statusTag, r.errorText].filter(Boolean).join('\n') })}
+      ${errorButton('focus','前往 T3 Code 对话',{ thread: r.t3ThreadId || '', native: r.isRemote ? '' : (r.nativeSessionId || ''), title: rawCopyTitle })}
       ${compact ? '' : errorButton('record','在请求明细中查看',{ session, model: r.modelId, code: r.errorCode, id: r.id })}
       ${compact || !r.id || isResolved ? '' : errorButton('resolve-item','标记已解决',{ id: r.id })}
     </div>
@@ -6744,10 +6768,12 @@ function renderErrorTracker(data, state = {}) {
               : `${ERROR_CODE_LABELS[k] || k} ↻×${st.recovered}`;
           return `<span class="pt-badge ${cls}" title="失败 ${st.failed} · 重试恢复 ${st.recovered}">${esc(text)}</span>`;
         }).join('');
+        const displayTitle = formatSessionDisplayTitle(s.hasTitle === false ? '' : s.title, s.sessionKey, { isRemote: Boolean(s.isRemote), machineLabel: s.machineLabel || '' });
+        const titleTip = displayTitle !== s.sessionKey ? `${displayTitle}\n会话 ID: ${s.sessionKey}` : s.sessionKey;
         return `<article class="pt-session-card ${cardCls}">
           <div class="pt-session-top">
             <span class="pt-badge ${stateCls}">${stateText}</span>
-            <span class="pt-session-title" title="${esc(s.title)}">${esc(s.title)}</span>
+            <span class="pt-session-title" title="${esc(titleTip)}">${esc(displayTitle)}</span>
             <span class="pt-mono pt-muted" style="font-size:10.5px;flex:none;">${esc(fmtAge(Date.now()-s.lastErrorAtMs))}</span>
           </div>
           <div class="pt-muted pt-mono" style="font-size:10.5px;">${esc(fmtTime(s.lastErrorAtMs))} · ${esc(s.models.join('、'))} · ${esc(s.accountId)} · ${esc(countLabel)}</div>
@@ -6759,7 +6785,7 @@ function renderErrorTracker(data, state = {}) {
           ${s.latestErrorText ? `<div class="pt-muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(s.latestErrorText)}">${esc(s.latestErrorText.slice(0,110))}</div>` : ''}
           <div class="pt-session-actions">
             ${errorButton('session','筛选报错',{session:s.sessionKey})}
-            ${errorButton('focus','前往对话',{thread:s.t3ThreadId,title:s.title})}
+            ${errorButton('focus','前往对话',{thread:s.t3ThreadId || '',native:s.isRemote ? '' : (s.nativeSessionId || ''),title:s.title})}
             ${errorButton('all','查看全部请求',{session:s.sessionKey})}
             ${isResolved ? '' : errorButton('resolve-session','标记已解决',{session:s.sessionKey,thread:s.t3ThreadId || '',native:s.nativeSessionId || '',ts:String(s.lastErrorAtMs || 0)})}
           </div>
@@ -6772,7 +6798,7 @@ function renderErrorTracker(data, state = {}) {
       <div class="pt-session-list">${info.failedRuns.map(a => `<article class="pt-session-card ${a.resolved ? '' : 'failing'}">
         <div class="pt-session-top">
           <span class="pt-badge ${a.resolved ? 'pt-badge-ok' : 'pt-badge-err'}">${a.resolved ? '已解决' : '会话失败'}</span>
-          <span class="pt-session-title">${esc(a.t3ThreadTitle || a.t3ThreadId)}</span>
+          <span class="pt-session-title" title="${esc(a.t3ThreadTitle || a.t3ThreadId || '')}">${esc(formatSessionDisplayTitle(a.t3ThreadTitle, a.t3ThreadId))}</span>
         </div>
         <div class="pt-muted pt-mono" style="font-size:10.5px;">${esc(fmtTime(a.createdAtMs))} · ${esc(a.modelId || '未知模型')}</div>
         <div class="pt-session-actions">
@@ -6823,12 +6849,12 @@ async function handleErrorClick(e, state, ui) {
   let view = 'models';
   let scrollToErrorCenter = true;
   if (action === 'focus') {
-    const result = d.thread ? await ui.rpc('focusThread',{threadId:d.thread,title:d.title}) : null;
+    const result = (d.thread || d.native) ? await ui.rpc('focusThread',{threadId:d.thread || '',nativeSessionId:d.native || '',title:d.title || ''}) : null;
     if (result?.focused) {
       ui.toast('已切换到对应 T3 Code 对话');
       ui.close();
     } else {
-      const copied = await copyTextSafe(d.title || d.thread || '');
+      const copied = await copyTextSafe(d.title || d.thread || d.native || '');
       ui.toast(copied ? '未吸附或未匹配到窗口，已复制对话标题' : (result?.reason || '无法定位对话'));
     }
     return true;

@@ -1,4 +1,5 @@
 ﻿import { formatLocalDay } from './heatmap-health.mjs';
+import { isCanceledRequest } from './error-alerts.mjs';
 
 export function isErrorResolved(item, ackTsMs = 0, resolvedState = null) {
   if (!item) return false;
@@ -32,8 +33,9 @@ export function buildErrorInsights(rows, range, query = {}, models = [], ackTsMs
   for (const r of rows) {
     const key = r.t3ThreadId || r.nativeSessionId;
     if (key && r.status === 'success' && !successes.has(key)) successes.set(key, r.timestampMs);
+    if (isCanceledRequest(r)) continue;
     const failed = r.status === 'error';
-    const recoveredRetry = !failed && (r.retries || 0) > 0;
+    const recoveredRetry = r.status === 'success' && (r.retries || 0) > 0;
     if (!failed && !(includeRetried && recoveredRetry)) continue;
     if (!explicitDay && !onlyToday && !range.match(r)) continue;
     if (query.errorSession && query.errorSession !== key) continue;
@@ -82,6 +84,9 @@ export function buildErrorInsights(rows, range, query = {}, models = [], ackTsMs
       t3ThreadId: r.t3ThreadId,
       nativeSessionId: r.nativeSessionId,
       title: r.t3ThreadTitle || key,
+      hasTitle: Boolean(r.t3ThreadTitle),
+      isRemote: Boolean(r.isRemote),
+      machineLabel: r.machineLabel || '',
       accountId: r.accountId,
       models: [],
       errorCount: 0,
@@ -97,6 +102,10 @@ export function buildErrorInsights(rows, range, query = {}, models = [], ackTsMs
       errorCodes: Object.create(null),
       errorCodeStats: Object.create(null)
     };
+    if (!session.hasTitle && r.t3ThreadTitle) {
+      session.title = r.t3ThreadTitle;
+      session.hasTitle = true;
+    }
     if (!session.models.includes(r.modelId)) session.models.push(r.modelId);
     if (failed) session.errorCount++;
     else if (recoveredRetry) session.recoveredCount++;

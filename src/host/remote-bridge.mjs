@@ -20,12 +20,20 @@ import {
 } from './remote-bridge-protocol.mjs';
 
 const delays = [2000, 5000, 15000, 30000];
+const REQUEST_TIMEOUT_MS = 4000;
+const TRANSIENT_RETRY_DELAY_MS = 150;
+const STALE_GRACE_MS = 10000;
+const MAX_STALE_STREAK = 2;
+const TRANSIENT_SOCKET_CODES = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNABORTED']);
 const digest = (s) => createHash('sha256').update(s).digest();
 const fail = (status) => {
   throw new Error(status);
 };
 const permanent = new Set(['unauthorized', 'identityMismatch', 'incompatible']);
 const validSecret = (s) => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s) && s.length === 64;
+const isTransientError = (err) => Boolean(err && (err.transient === true || TRANSIENT_SOCKET_CODES.has(err.code)));
+const isRetryableError = (err) =>
+  Boolean(err && (err.retryable === true || err.code === 'ECONNRESET' || err.code === 'EPIPE'));
 
 function cleanLabelCandidate(raw) {
   const text = String(raw || '')
@@ -184,8 +192,42 @@ export function createRemoteBridge({
   const inflight = new Map(),
     cache = new Map(),
     penalties = new Map(),
+    lastGood = new Map(),
+    transientStreaks = new Map(),
     controllers = new Set(),
+    retryTimers = new Set(),
     observedPeerLabels = new Map();
+
+  function clearPeerLastGood(peerId) {
+    transientStreaks.delete(peerId);
+    for (const [k, entry] of lastGood.entries()) {
+      if (entry.peerId === peerId) lastGood.delete(k);
+    }
+  }
+
+  function waitRetry(ms, generation) {
+    return new Promise((resolve) => {
+      if (stopped || generation !== epoch) return resolve(false);
+      const entry = {
+        id: null,
+        cancel() {
+          if (entry.id !== null) {
+            cancel(entry.id);
+            entry.id = null;
+          }
+          retryTimers.delete(entry);
+          resolve(false);
+        }
+      };
+      entry.id = schedule(() => {
+        entry.id = null;
+        retryTimers.delete(entry);
+        resolve(!stopped && generation === epoch);
+      }, ms);
+      entry.id?.unref?.();
+      retryTimers.add(entry);
+    });
+  }
 
   function refreshTailscaleDirectory(force = false) {
     if (stopped || typeof tailscaleProbe !== 'function') return Promise.resolve(tsDirectory);
@@ -463,9 +505,12 @@ export function createRemoteBridge({
     attempt = 0;
     timer = null;
     for (const c of controllers) c.abort();
+    for (const rt of [...retryTimers]) rt.cancel();
     cache.clear();
     inflight.clear();
     penalties.clear();
+    lastGood.clear();
+    transientStreaks.clear();
     lifecycle = lifecycle.then(async () => {
       await closeServer();
       await reconcile(generation);
@@ -485,7 +530,7 @@ export function createRemoteBridge({
     const host = url.hostname.replace(/^\[|\]$/g, '');
     const c = new AbortController();
     controllers.add(c);
-    const timeout = schedule(() => c.abort(), 2500);
+    const timeout = schedule(() => c.abort(), REQUEST_TIMEOUT_MS);
     try {
       const work = async () => {
         const ips = isIP(host) ? [{ address: host }] : await dnsLookup(host, { all: true, verbatim: true });
@@ -531,7 +576,15 @@ export function createRemoteBridge({
                 } catch {}
                 if (res.statusCode === 404 && body?.code === 'THREAD_NOT_FOUND')
                   return reject(new Error('threadNotFound'));
-                if (res.statusCode !== 200) return reject(new Error('offline'));
+                if (res.statusCode !== 200) {
+                  const err = new Error('offline');
+                  if (res.statusCode === 503 || res.statusCode === 429 || res.statusCode >= 500) {
+                    err.transient = true;
+                    err.retryable = res.statusCode === 503;
+                    err.httpStatus = res.statusCode;
+                  }
+                  return reject(err);
+                }
                 if (body?.ok !== true || !body.data) return reject(new Error('incompatible'));
                 resolve(body.data);
               });
@@ -544,7 +597,11 @@ export function createRemoteBridge({
       return await Promise.race([
         work(),
         new Promise((_, reject) =>
-          c.signal.addEventListener('abort', () => reject(new Error('offline')), { once: true })
+          c.signal.addEventListener(
+            'abort',
+            () => reject(Object.assign(new Error('offline'), { transient: true, retryable: false, timedOut: true })),
+            { once: true }
+          )
         )
       ]);
     } finally {
@@ -565,38 +622,82 @@ export function createRemoteBridge({
     const generation = epoch;
     const pending = (async () => {
       let result, ttl;
-      try {
+      const fetchOnce = async () => {
         const raw = await request(
           peer,
           peerToken(peer),
           '/api/remote/live?threadId=' + encodeURIComponent(threadId)
         );
-        const data = validateRemoteLivePayload(raw, {
+        return validateRemoteLivePayload(raw, {
           expectedEnvironmentId: peer.environmentId,
           expectedThreadId: threadId
         });
+      };
+      try {
+        let data;
+        try {
+          data = await fetchOnce();
+        } catch (firstErr) {
+          if (generation !== epoch || stopped || !isRetryableError(firstErr)) throw firstErr;
+          const proceed = await waitRetry(TRANSIENT_RETRY_DELAY_MS, generation);
+          if (!proceed) throw firstErr;
+          data = await fetchOnce();
+        }
         const reportedLabel = cleanLabelCandidate(data?.machineLabel);
         if (reportedLabel) observedPeerLabels.set(peer.id, reportedLabel);
-        result = { status: 'connected', data, receivedAtMs: now() };
+        const receivedAtMs = now();
+        transientStreaks.delete(peer.id);
+        if (lastGood.size >= 64) lastGood.delete(lastGood.keys().next().value);
+        lastGood.set(key, { peerId: peer.id, data, receivedAtMs });
+        result = { status: 'connected', data, receivedAtMs };
         ttl = 500;
       } catch (e) {
         const status = permanent.has(e.message) || e.message === 'threadNotFound' ? e.message : 'offline';
-        result = { status };
-        if (status === 'threadNotFound') ttl = 2000;
-        else if (generation === epoch && !permanent.has(penalties.get(peer.id)?.status)) {
-          const n = Math.min((penalties.get(peer.id)?.attempt ?? -1) + 1, 3);
-          penalties.set(peer.id, {
-            status,
-            attempt: n,
-            until: permanent.has(status) ? Infinity : now() + delays[n]
-          });
+        if (status === 'threadNotFound') {
+          lastGood.delete(key);
+          result = { status };
+          ttl = 2000;
+        } else if (
+          status === 'offline' &&
+          generation === epoch &&
+          !stopped &&
+          !permanent.has(penalties.get(peer.id)?.status) &&
+          isTransientError(e)
+        ) {
+          const streak = (transientStreaks.get(peer.id) || 0) + 1;
+          const prev = lastGood.get(key);
+          if (prev && streak <= MAX_STALE_STREAK && now() - prev.receivedAtMs <= STALE_GRACE_MS) {
+            transientStreaks.set(peer.id, streak);
+            result = { status: 'connected', data: prev.data, receivedAtMs: prev.receivedAtMs, stale: true };
+            ttl = 250;
+          } else {
+            clearPeerLastGood(peer.id);
+            result = { status };
+            const n = Math.min((penalties.get(peer.id)?.attempt ?? -1) + 1, 3);
+            penalties.set(peer.id, {
+              status,
+              attempt: n,
+              until: now() + delays[n]
+            });
+          }
+        } else {
+          clearPeerLastGood(peer.id);
+          result = { status };
+          if (generation === epoch && !permanent.has(penalties.get(peer.id)?.status)) {
+            const n = Math.min((penalties.get(peer.id)?.attempt ?? -1) + 1, 3);
+            penalties.set(peer.id, {
+              status,
+              attempt: n,
+              until: permanent.has(status) ? Infinity : now() + delays[n]
+            });
+          }
         }
       }
       if (generation !== epoch) return { status: 'reconfigured' };
       const paused = penalties.get(peer.id);
       if (paused && permanent.has(paused.status)) return { status: paused.status };
       if (ttl) {
-        if (result.data) penalties.delete(peer.id);
+        if (result.data && !result.stale) penalties.delete(peer.id);
         if (cache.size >= 256) cache.delete(cache.keys().next().value);
         cache.set(key, { result, until: now() + ttl });
       }

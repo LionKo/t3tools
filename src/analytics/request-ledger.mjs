@@ -1,4 +1,5 @@
 ﻿import { formatLocalDay } from './heatmap-health.mjs';
+import { isCanceledRequest } from './error-alerts.mjs';
 
 const labels = { antigravity: 'Antigravity 对话库', codex: 'Codex Rollout', t3scan: 'T3 扫描缓存', other: '其他来源' };
 export function sourceGroup(key = '') {
@@ -16,12 +17,13 @@ const zero = Object.fromEntries([...counters, 'costUsd'].map(k => [k, 0]));
 function empty() { return { ...zero }; }
 function sample(r) {
   const s = empty();
+  const canceled = isCanceledRequest(r);
   s.calls = 1;
-  s.successCount = +(r.outcomeKnown !== false && r.status === 'success');
-  s.errors = +(r.outcomeKnown !== false && r.status === 'error');
+  s.successCount = +(!canceled && r.outcomeKnown !== false && r.status === 'success');
+  s.errors = +(!canceled && r.outcomeKnown !== false && r.status === 'error');
   s.knownOutcomeCount = s.successCount + s.errors;
   s.recordedOnly = 1 - s.knownOutcomeCount;
-  s.retried = +(r.retries > 0);
+  s.retried = +(!canceled && r.retries > 0);
   s.anomalies = +Boolean(r.cacheAnomaly);
   s.excludedCompactions = +r.excludedCompaction;
   for (const k of tokens) s[k] = r[k] || 0;
@@ -70,9 +72,10 @@ export function buildRequestLedger(rows, range, q, diagnosis, csvOnly = false, s
   const span = range.end-range.start;
   const bucket = range.preset === 'all' || span > 120*86400000 ? 'week' : span <= 2*86400000 ? 'hour' : 'day';
   for (const row of rows) {
-    const incident = row.status === 'error' || row.retries > 0;
-    if ((q.requestId && row.id !== q.requestId) || (!matches('errorCode',incident ? row.errorCode || 'other' : '')) ||
-      (q.status === 'retried' ? !row.retries : q.status === 'error_or_retried' ? !incident : !matches('status',row.status))) continue;
+    const canceled = isCanceledRequest(row);
+    const incident = !canceled && (row.status === 'error' || (row.status === 'success' && row.retries > 0));
+    if ((q.requestId && row.id !== q.requestId) || (!matches('errorCode',incident ? row.errorCode || 'other' : (canceled ? 'canceled' : ''))) ||
+      (q.status === 'retried' ? (canceled || !row.retries) : q.status === 'error_or_retried' ? !incident : q.status === 'error' ? (canceled || row.status !== 'error') : !matches('status',row.status))) continue;
     if (search && !['t3ThreadTitle','t3ThreadId','nativeSessionId','modelId','modelRaw','accountId','providerDriver','machineLabel','machineId','id','errorText'].some(k=>String(row[k] || '').toLowerCase().includes(search))) continue;
     const account = matches('account',row.accountId), model = matches('model',row.modelId), driver = matches('driver',row.providerDriver);
     const machineFilter = q.machine || 'all';
@@ -105,7 +108,7 @@ export function buildRequestLedger(rows, range, q, diagnosis, csvOnly = false, s
       add(point,s);
       if (day) {
         add(totals,s);
-        if (r.status !== 'error') {
+        if (!canceled && r.status !== 'error') {
           const name = r.modelId || r.modelRaw || '未知模型';
           if (!speeds.has(name)) speeds.set(name,{name,modelId:name,requests:0,decode:[],floor:[],ttft:[]});
           const speed = speeds.get(name); speed.requests++;

@@ -1,3 +1,5 @@
+import { isCanceledRequest } from './error-alerts.mjs';
+
 export function formatLocalDay(ms) {
   const d = new Date(ms);
   const y = d.getFullYear();
@@ -31,7 +33,7 @@ export function build53WeekHeatmap(requests = [], now = Date.now()) {
     bucket.requests++;
     bucket.tokens += (r.inputTokens || 0) + (r.cacheReadTokens || 0) + (r.cacheWriteTokens || 0) + (r.outputTokens || 0);
     if (Number.isFinite(r.costUsd)) bucket.costUsd += r.costUsd;
-    if (r.status === 'error') bucket.errors++;
+    if (r.status === 'error' && !isCanceledRequest(r)) bucket.errors++;
   }
 
   const days = [];
@@ -155,7 +157,8 @@ export function summarizeAnalytics(requests = [], range, anomalyMap = new Map())
     m.thinkingTokens += thinkTok;
     m.totalTokens += tokSum;
 
-    const hasOutcome = r.outcomeKnown !== false && r.status !== 'recorded';
+    const canceled = isCanceledRequest(r);
+    const hasOutcome = !canceled && r.outcomeKnown !== false && r.status !== 'recorded';
     if (hasOutcome) {
       knownOutcomeCount++;
       m.knownOutcomeCount++;
@@ -171,11 +174,11 @@ export function summarizeAnalytics(requests = [], range, anomalyMap = new Map())
       }
     }
 
-    if ((r.retries || 0) > 0) {
+    if (!canceled && (r.retries || 0) > 0) {
       retryRequests++;
       m.retryRequests++;
       m.retries += r.retries;
-      if (r.status !== 'error') {
+      if (r.status === 'success') {
         const rCode = r.errorCode || 'other';
         m.retryErrorCodes[rCode] = (m.retryErrorCodes[rCode] || 0) + 1;
       }
