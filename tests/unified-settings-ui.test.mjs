@@ -49,6 +49,7 @@ test('unified settings renders identical 4-tab structure for standalone and embe
     assert.match(html, /data-pt-settings-panel="alerts"/);
     assert.match(html, /data-pt-settings-panel="sync"/);
     assert.match(html, /data-pt-settings-panel="system"/);
+    assert.match(html, /data-pt-setting="launchT3OnStartup"[^>]*checked/);
     assert.equal(html.includes('参考 Magpie'), false, 'should remove developer reference copy');
   }
 

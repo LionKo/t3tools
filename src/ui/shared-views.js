@@ -30,6 +30,33 @@ function fmtUsd(n) {
   return '$' + v.toFixed(2);
 }
 
+function fmtSessionTokens(n) {
+  if (n == null || !Number.isFinite(Number(n))) return '-';
+  const v = Number(n);
+  if (v >= 1e9) return (v / 1e9).toFixed(2) + 'B';
+  if (v >= 1e7) return (v / 1e6).toFixed(1) + 'M';
+  if (v >= 1e6) return (v / 1e6).toFixed(2) + 'M';
+  if (v >= 1e3) return (v / 1e3).toFixed(v >= 1e5 ? 0 : 1) + 'k';
+  return String(Math.round(v));
+}
+
+function fmtDurationZh(ms) {
+  if (ms == null || !Number.isFinite(Number(ms)) || Number(ms) < 0) return '-';
+  const v = Number(ms);
+  if (v < 1000) return `${Math.round(v)}ms`;
+  const s = v / 1000;
+  if (s < 10) return `${s.toFixed(1).replace(/\.0$/, '')}秒`;
+  const totalSec = Math.round(s);
+  if (totalSec < 60) return `${totalSec}秒`;
+  const mins = Math.floor(totalSec / 60);
+  const remSec = totalSec % 60;
+  if (mins < 60) return remSec > 0 ? `${mins}分${remSec}秒` : `${mins}分`;
+  const hrs = Math.floor(mins / 60);
+  const remMin = mins % 60;
+  if (remSec > 0) return `${hrs}小时${remMin}分${remSec}秒`;
+  return remMin > 0 ? `${hrs}小时${remMin}分` : `${hrs}小时`;
+}
+
 function fmtDuration(ms) {
   if (ms == null || !Number.isFinite(Number(ms)) || ms < 0) return '-';
   const v = Number(ms);
@@ -39,6 +66,17 @@ function fmtDuration(ms) {
   const m = Math.floor(s / 60);
   const remS = Math.round(s % 60);
   return `${m}m${String(remS).padStart(2, '0')}s`;
+}
+
+function formatRetryDelayBadge(ms, { prefix = '耽误', resolved = false, title = '' } = {}) {
+  if (ms == null || !Number.isFinite(Number(ms)) || Number(ms) < 0) return '';
+  const v = Number(ms);
+  const critical = v >= 600000;
+  const warn = v >= 60000;
+  const cls = resolved ? 'pt-badge-muted' : critical ? 'pt-badge-err' : warn ? 'pt-badge-warn' : 'pt-badge-muted';
+  const text = `${critical ? '严重 · ' : ''}${prefix} ${fmtDuration(v)}`;
+  const tip = title || `重试耽误 ${fmtDuration(v)}（${critical ? '≥10分钟，建议立即排查' : warn ? '≥1分钟，需关注' : '<1分钟，影响轻微'}）`;
+  return `<span class="pt-badge ${cls} pt-mono" title="${esc(tip)}">${esc(text)}</span>`;
 }
 
 function fmtCountdown(ms) {
@@ -550,6 +588,29 @@ const PT_SHARED_CSS = `
   border-bottom: 1px solid var(--pt-border, rgba(255,255,255,0.12));
   transform: translateX(-50%) rotate(45deg);
 }
+.pt-usage-item[data-usage="speed"],
+.pt-usage-item[data-usage="cache"] {
+  cursor: pointer;
+}
+.pt-usage-item[data-usage="speed"]:focus-visible,
+.pt-usage-item[data-usage="cache"]:focus-visible {
+  outline: 1.5px solid var(--pt-accent, #6366f1);
+  outline-offset: 1px;
+}
+.pt-usage-item[data-usage="speed"][data-open="true"],
+.pt-usage-item[data-usage="cache"][data-open="true"] {
+  background: color-mix(in srgb, var(--pt-accent, #6366f1) 14%, transparent);
+  color: var(--pt-fg, #f3f4f6);
+}
+.pt-usage-item[data-usage="speed"][data-open="true"] .pt-usage-icon,
+.pt-usage-item[data-usage="cache"][data-open="true"] .pt-usage-icon {
+  color: var(--pt-accent, #6366f1);
+}
+.pt-usage-item[data-open="true"] .pt-usage-tip {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
 .pt-usage-item[data-usage="speed"] .pt-usage-tip {
   left: 0;
   transform: translateY(4px);
@@ -565,6 +626,247 @@ const PT_SHARED_CSS = `
 }
 .pt-usage-item[data-usage="speed"]:hover .pt-usage-tip {
   transform: translateY(0);
+}
+.pt-ss-popover {
+  position: fixed;
+  z-index: 99997;
+  width: 288px;
+  max-width: calc(100vw - 16px);
+  max-height: min(80vh, 560px);
+  overflow-y: auto;
+  border-radius: 14px;
+  background: var(--pt-card, #14161b);
+  color: var(--pt-fg, #f3f4f6);
+  border: 1px solid var(--pt-border, rgba(255,255,255,0.12));
+  box-shadow: var(--pt-shadow, 0 12px 34px rgba(0,0,0,0.42));
+  font-family: var(--pt-font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+  font-variant-numeric: tabular-nums;
+  animation: ptSsIn 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+  user-select: none;
+}
+@keyframes ptSsIn {
+  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.pt-ss-section {
+  padding: 12px 14px 10px;
+}
+.pt-ss-footer {
+  padding: 9px 14px 12px;
+}
+.pt-ss-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--pt-muted, #9ca3af);
+  margin: 0 0 8px;
+  line-height: 1.3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pt-ss-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4.5px 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.pt-ss-label {
+  color: var(--pt-muted, #9ca3af);
+  font-weight: 400;
+  white-space: nowrap;
+}
+.pt-ss-val {
+  color: var(--pt-fg, #f3f4f6);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.pt-ss-chart-card {
+  margin: 8px 0 6px;
+  padding: 9px 10px 7px;
+  border-radius: 10px;
+  background: var(--pt-surface, #1b1e25);
+  border: 1px solid color-mix(in srgb, var(--pt-border, rgba(255,255,255,0.1)) 80%, transparent);
+}
+.pt-ss-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.3;
+  margin-bottom: 6px;
+  min-width: 0;
+}
+.pt-ss-chart-left {
+  color: var(--pt-muted, #9ca3af);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.pt-ss-chart-left.active {
+  color: var(--pt-fg, #f3f4f6);
+  font-weight: 600;
+}
+.pt-ss-chart-right {
+  color: var(--pt-muted, #9ca3af);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  text-align: right;
+}
+.pt-ss-spark-svg {
+  display: block;
+  width: 100%;
+  height: 54px;
+  overflow: visible;
+  cursor: crosshair;
+}
+.pt-ss-more-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 5px 0 2px;
+  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--pt-fg, #f3f4f6);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+.pt-ss-more-btn:hover {
+  color: var(--pt-accent, #6366f1);
+}
+.pt-ss-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--pt-muted, #9ca3af);
+  transition: transform 0.16s ease, color 0.14s ease;
+}
+.pt-ss-more-btn[aria-expanded="true"] .pt-ss-chevron {
+  transform: rotate(90deg);
+  color: var(--pt-accent, #6366f1);
+}
+.pt-ss-more-list {
+  margin-top: 4px;
+  padding: 4px 0 2px 8px;
+  border-left: 2px solid color-mix(in srgb, var(--pt-border, rgba(255,255,255,0.12)) 90%, transparent);
+}
+.pt-ss-more-list[hidden] {
+  display: none;
+}
+.pt-ss-more-list .pt-ss-row {
+  padding: 3px 0;
+  font-size: 12px;
+}
+.pt-ss-divider {
+  height: 1px;
+  background: var(--pt-border, rgba(255,255,255,0.1));
+  margin: 0;
+}
+.pt-ss-empty-note {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--pt-muted, #9ca3af);
+  line-height: 1.4;
+}
+.pt-cache-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.pt-cache-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pt-cache-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--pt-fg, #f3f4f6);
+  line-height: 1.3;
+}
+.pt-cache-status {
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pt-cache-countdown {
+  font-family: var(--pt-font-mono, ui-monospace, Consolas, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--pt-fg, #f3f4f6);
+  letter-spacing: -0.02em;
+  flex-shrink: 0;
+}
+.pt-cache-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--pt-fg, #fff) 10%, transparent);
+  overflow: hidden;
+  margin-bottom: 6px;
+}
+.pt-cache-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease, background-color 0.25s ease;
+}
+.pt-cache-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--pt-muted, #9ca3af);
+  margin-bottom: 8px;
+}
+.pt-cache-drop-card {
+  margin: 8px 0 4px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 11px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pt-cache-drop-card.tone-warning {
+  background: color-mix(in srgb, var(--pt-warning, #f59e0b) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pt-warning, #f59e0b) 32%, transparent);
+}
+.pt-cache-drop-card.tone-muted {
+  background: var(--pt-surface, #1b1e25);
+  border: 1px solid color-mix(in srgb, var(--pt-border, rgba(255,255,255,0.1)) 85%, transparent);
+}
+.pt-cache-drop-title {
+  font-weight: 600;
+  color: var(--pt-fg, #f3f4f6);
+}
+.pt-cache-drop-detail {
+  color: var(--pt-muted, #9ca3af);
+}
+.pt-cache-note {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--pt-muted, #9ca3af);
 }
 .pt-usage-tip-head {
   display: flex;
@@ -3503,9 +3805,416 @@ function formatRemoteBridgeErrorMessage(raw = '') {
   return map[code] || code || '操作失败';
 }
 
+function renderSessionSpeedSparklineHtml(speedSeries = [], recentAvgTps = null, fallbackAvgTps = null) {
+  const series = (Array.isArray(speedSeries) ? speedSeries : [])
+    .map((p, i) => ({
+      v: Number(p?.tps),
+      idx: Number.isInteger(p?.idx) && p.idx > 0 ? p.idx : (i + 1),
+      model: typeof p?.model === 'string' ? p.model : '',
+      ts: Number.isFinite(Number(p?.timestampMs)) && Number(p.timestampMs) > 0 ? Number(p.timestampMs) : null
+    }))
+    .filter(p => Number.isFinite(p.v) && p.v > 0)
+    .slice(-14);
+  if (series.length < 2) return '';
+
+  const avg = Number.isFinite(Number(recentAvgTps))
+    ? Number(recentAvgTps)
+    : (Number.isFinite(Number(fallbackAvgTps))
+      ? Number(fallbackAvgTps)
+      : Number((series.reduce((s, p) => s + p.v, 0) / series.length).toFixed(1)));
+
+  const W = 240;
+  const H = 54;
+  const padX = 5;
+  const padTop = 7;
+  const padBot = 5;
+  const vals = series.map(p => p.v);
+  const max = Math.max(...vals, avg, 1) * 1.08;
+  const min = Math.max(0, Math.min(...vals, avg) * 0.72);
+  const span = Math.max(max - min, 1);
+  const toY = v => H - padBot - ((v - min) / span) * (H - padTop - padBot);
+
+  const pts = series.map((p, i) => ({
+    ...p,
+    x: Number((padX + (i / (series.length - 1)) * (W - padX * 2)).toFixed(1)),
+    y: Number(toY(p.v).toFixed(1))
+  }));
+
+  let line = `M${pts[0].x},${pts[0].y}`;
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const cx = ((a.x + b.x) / 2).toFixed(1);
+    line += ` C${cx},${a.y} ${cx},${b.y} ${b.x},${b.y}`;
+  }
+  const last = pts[pts.length - 1];
+  const area = `${line} L${last.x},${H - 2} L${pts[0].x},${H - 2} Z`;
+  const avgY = toY(avg).toFixed(1);
+  const gradId = 'pt-ss-spark-grad';
+  const defaultRight = `近 ${series.length} 次 均值 ${avg.toFixed(1)} tok/s`;
+  const serializedPts = JSON.stringify(pts.map(p => ({ x: p.x, y: p.y, v: p.v, idx: p.idx, model: p.model, ts: p.ts })));
+
+  return `
+    <div class="pt-ss-chart-card" data-pt-spark-card="1" data-default-left="近期吞吐趋势" data-default-right="${esc(defaultRight)}">
+      <div class="pt-ss-chart-head">
+        <span class="pt-ss-chart-left" data-pt-spark-left="1">近期吞吐趋势</span>
+        <span class="pt-ss-chart-right" data-pt-spark-right="1">${esc(defaultRight)}</span>
+      </div>
+      <svg class="pt-ss-spark-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="近期吞吐趋势曲线" data-pt-spark-svg="1" data-pt-spark-w="${W}" data-pt-spark-points="${esc(serializedPts)}">
+        <defs>
+          <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--pt-accent, #3b82f6)" stop-opacity="0.22" />
+            <stop offset="100%" stop-color="var(--pt-accent, #3b82f6)" stop-opacity="0" />
+          </linearGradient>
+        </defs>
+        <line x1="${padX}" x2="${W - padX}" y1="${avgY}" y2="${avgY}" stroke="var(--pt-muted, #9ca3af)" stroke-width="1" stroke-dasharray="3 3" opacity="0.45" data-pt-spark-avg-line="1" />
+        <path d="${area}" fill="url(#${gradId})" />
+        <path d="${line}" fill="none" stroke="var(--pt-accent, #3b82f6)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+        <g data-pt-spark-last="1">
+          <circle cx="${last.x}" cy="${last.y}" r="6" fill="var(--pt-accent, #3b82f6)" fill-opacity="0.18" />
+          <circle cx="${last.x}" cy="${last.y}" r="2.8" fill="var(--pt-accent, #3b82f6)" />
+        </g>
+        <line x1="0" x2="0" y1="2" y2="${H - 2}" stroke="var(--pt-fg, #f3f4f6)" stroke-width="1" stroke-dasharray="2 2" opacity="0.35" style="display:none;" data-pt-spark-guide="1" />
+        <circle cx="0" cy="0" r="3.6" fill="var(--pt-card, #14161b)" stroke="var(--pt-accent, #3b82f6)" stroke-width="2" style="display:none;" data-pt-spark-hover-dot="1" />
+      </svg>
+    </div>
+  `;
+}
+
+function renderSessionStatsRowHtml(label, value, { title = '', testId = '' } = {}) {
+  const attrs = [
+    'class="pt-ss-row"',
+    title ? `title="${esc(title)}"` : '',
+    testId ? `data-pt-ss="${esc(testId)}"` : ''
+  ].filter(Boolean).join(' ');
+  return `<div ${attrs}><span class="pt-ss-label">${esc(label)}</span><span class="pt-ss-val">${esc(value)}</span></div>`;
+}
+
+function renderSessionStatsPopoverHtml(live, options = {}) {
+  const moreExpanded = Boolean(options?.moreExpanded);
+  const ctx = live?.thread?.unresolved ? null : (live?.context || null);
+  const ts = live?.thread?.unresolved ? null : (live?.thread?.threadStats || null);
+  const stats = ctx?.sessionStats || null;
+
+  const turnCount = stats?.turnCount ?? ts?.turnCount ?? null;
+  const stepCount = stats?.stepCount ?? ts?.stepCount ?? null;
+  const turnsStepsText = (turnCount != null || stepCount != null)
+    ? `${turnCount != null ? turnCount : '-'} / ${stepCount != null ? stepCount : '-'}`
+    : '-';
+
+  const totalTokens = stats?.totalTokens != null ? stats.totalTokens : null;
+  const costUsd = stats?.costUsd != null && Number.isFinite(Number(stats.costUsd)) ? Number(stats.costUsd) : null;
+
+  const fmtTps = v => (v != null && Number.isFinite(Number(v)) && Number(v) > 0) ? `${Number(v).toFixed(1)} tok/s` : '-';
+  const avgTps = stats?.avgTps ?? ctx?.decodeSpeed ?? ctx?.outputThroughput ?? ctx?.tps ?? null;
+  const peakTps = stats?.peakTps ?? null;
+  const latestTps = (ctx?.liveStreaming && ctx?.liveTps != null)
+    ? ctx.liveTps
+    : (stats?.latestTps ?? ctx?.tps ?? null);
+
+  const cacheHit = stats?.cacheHitPercent ?? ctx?.cacheHitPercent ?? null;
+  const cacheHitText = cacheHit != null && Number.isFinite(Number(cacheHit)) ? `${Number(cacheHit).toFixed(1)}%` : '-';
+  const latestCacheHit = stats?.latestCacheHitPercent ?? ctx?.cacheHitPercent ?? null;
+
+  const modelTimeMs = stats?.modelTimeMs ?? ctx?.durationMs ?? null;
+  const toolTimeMs = stats?.toolTimeMs ?? ts?.toolTimeMs ?? null;
+  const avgTtftMs = stats?.avgTtftMs ?? ctx?.ttftMs ?? null;
+
+  const sparkHtml = renderSessionSpeedSparklineHtml(stats?.speedSeries, stats?.recentAvgTps, avgTps);
+  const hasStatsData = Boolean(stats && (stats.requestCount > 0 || stats.totalTokens > 0 || avgTps != null));
+
+  const moreRows = [
+    renderSessionStatsRowHtml('输入', fmtSessionTokens(stats?.inputTokens ?? ctx?.inputTokens ?? null), { testId: 'input' }),
+    renderSessionStatsRowHtml('缓存读取', fmtSessionTokens(stats?.cacheReadTokens ?? ctx?.cacheReadTokens ?? null), { testId: 'cache-read' }),
+    (stats?.cacheWriteTokens > 0)
+      ? renderSessionStatsRowHtml('缓存写入', fmtSessionTokens(stats.cacheWriteTokens), { testId: 'cache-write' })
+      : '',
+    renderSessionStatsRowHtml('输出', fmtSessionTokens(stats?.outputTokens ?? ctx?.outputTokens ?? null), { testId: 'output' }),
+    (stats?.thinkingTokens > 0)
+      ? renderSessionStatsRowHtml('思考 Token', fmtSessionTokens(stats.thinkingTokens), { testId: 'thinking' })
+      : '',
+    (latestCacheHit != null && Number.isFinite(Number(latestCacheHit)))
+      ? renderSessionStatsRowHtml('本步缓存命中', `${Number(latestCacheHit).toFixed(1)}%`, { testId: 'latest-cache' })
+      : '',
+    renderSessionStatsRowHtml('请求次数', stats?.requestCount != null ? String(stats.requestCount) : '-', { testId: 'requests' }),
+    renderSessionStatsRowHtml('错误次数', stats?.errorCount != null ? String(stats.errorCount) : '-', { testId: 'errors' }),
+    (stats?.toolCount != null || ts?.toolCount != null)
+      ? renderSessionStatsRowHtml('工具调用', String(stats?.toolCount ?? ts?.toolCount), { testId: 'tools' })
+      : ''
+  ].filter(Boolean).join('');
+
+  return `
+    <div class="pt-ss-section" data-pt-session-stats="1">
+      <div class="pt-ss-title">
+        <span>会话统计</span>
+      </div>
+      ${renderSessionStatsRowHtml('轮次 / 步数', turnsStepsText, { testId: 'turns-steps' })}
+      ${renderSessionStatsRowHtml('累计 Token', fmtSessionTokens(totalTokens), { testId: 'total-tokens' })}
+      ${costUsd != null ? renderSessionStatsRowHtml('API 参考费用', fmtUsd(costUsd), { testId: 'cost' }) : ''}
+      ${renderSessionStatsRowHtml('平均速度', fmtTps(avgTps), { testId: 'avg-tps' })}
+      ${renderSessionStatsRowHtml('峰值速度', fmtTps(peakTps), { title: '峰值为单次请求的最高平均速度', testId: 'peak-tps' })}
+      ${renderSessionStatsRowHtml('最近速度', fmtTps(latestTps), { testId: 'latest-tps' })}
+      ${sparkHtml}
+      ${renderSessionStatsRowHtml('缓存命中', cacheHitText, { title: '本会话所有历史请求累计计算的总体缓存命中率', testId: 'cache-hit' })}
+      <button type="button" class="pt-ss-more-btn" data-pt-action="toggle-session-stats-more" aria-expanded="${moreExpanded ? 'true' : 'false'}">
+        <span>更多统计</span>
+        <span class="pt-ss-chevron" aria-hidden="true">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 3.5 10.5 8 6 12.5" />
+          </svg>
+        </span>
+      </button>
+      <div class="pt-ss-more-list"${moreExpanded ? '' : ' hidden'}>
+        ${moreRows}
+      </div>
+      ${!hasStatsData ? '<div class="pt-ss-empty-note">当前会话暂无请求统计，发送消息后自动更新。</div>' : ''}
+    </div>
+    <div class="pt-ss-divider"></div>
+    <div class="pt-ss-footer">
+      ${renderSessionStatsRowHtml('模型用时', fmtDurationZh(modelTimeMs), { testId: 'model-time' })}
+      ${renderSessionStatsRowHtml('工具用时', fmtDurationZh(toolTimeMs), { testId: 'tool-time' })}
+      ${renderSessionStatsRowHtml('首 Token 延迟', fmtDurationZh(avgTtftMs), { testId: 'avg-ttft' })}
+    </div>
+  `;
+}
+
+function fmtCacheWindowLabel(ms) {
+  const v = Number(ms);
+  if (!Number.isFinite(v) || v <= 0) return '5分钟';
+  const mins = Math.round(v / 60000);
+  if (mins >= 60 && mins % 60 === 0) return `${mins / 60}小时`;
+  return `${Math.max(1, mins)}分钟`;
+}
+
+function fmtMmSs(ms) {
+  if (ms == null || !Number.isFinite(Number(ms))) return '--:--';
+  const totalSec = Math.max(0, Math.ceil(Number(ms) / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function describeCacheDropAttribution(attr) {
+  if (!attr || !attr.cause) return null;
+  const gapText = fmtDurationZh(attr.gapMs);
+  if (attr.cause === 'compacted') {
+    return {
+      title: '压缩或回退后重建缓存',
+      detail: '上次压缩或回退改写了上下文，本轮重新预热属于正常现象。',
+      tone: 'muted'
+    };
+  }
+  if (attr.cause === 'model_switch') {
+    return {
+      title: '切换模型导致缓存重置',
+      detail: `模型由 ${attr.prevModel || '?'} 切换为 ${attr.curModel || '?'}，云端前缀缓存不跨模型复用。`,
+      tone: 'warning'
+    };
+  }
+  if (attr.cause === 'account_switch') {
+    return {
+      title: '切换账号导致缓存重置',
+      detail: '会话中途切换了账号，云端前缀缓存不跨账号共享。',
+      tone: 'warning'
+    };
+  }
+  if (attr.cause === 'ttl_expired') {
+    return {
+      title: '闲置超时自然冷却',
+      detail: `距上次请求间隔 ${gapText}，命中率由 ${attr.prevHit}% 降至 ${attr.curHit}%，云端缓存已自然过期。`,
+      tone: 'muted'
+    };
+  }
+  return {
+    title: '短间隔缓存骤降',
+    detail: `同模型仅隔 ${gapText} 命中率由 ${attr.prevHit}% 降至 ${attr.curHit}%，疑似头部提示词/工具变动或云端换节点。`,
+    tone: 'warning'
+  };
+}
+
+function renderCacheHitSparklineHtml(cacheSeries = [], avgHitPercent = null) {
+  const series = (Array.isArray(cacheSeries) ? cacheSeries : [])
+    .map((p, i) => ({
+      v: Number(p?.hitPercent),
+      idx: Number.isInteger(p?.idx) && p.idx > 0 ? p.idx : (i + 1),
+      cacheRead: Number(p?.cacheReadTokens) || 0,
+      model: typeof p?.model === 'string' ? p.model : '',
+      ts: Number.isFinite(Number(p?.timestampMs)) && Number(p.timestampMs) > 0 ? Number(p.timestampMs) : null
+    }))
+    .filter(p => Number.isFinite(p.v) && p.v >= 0)
+    .slice(-14);
+  if (series.length < 2) return '';
+
+  const avg = Number.isFinite(Number(avgHitPercent))
+    ? Number(avgHitPercent)
+    : Number((series.reduce((s, p) => s + p.v, 0) / series.length).toFixed(1));
+
+  const W = 240;
+  const H = 54;
+  const padX = 5;
+  const padTop = 7;
+  const padBot = 5;
+  const toY = v => H - padBot - (Math.min(100, Math.max(0, v)) / 100) * (H - padTop - padBot);
+
+  const pts = series.map((p, i) => ({
+    ...p,
+    x: Number((padX + (i / (series.length - 1)) * (W - padX * 2)).toFixed(1)),
+    y: Number(toY(p.v).toFixed(1))
+  }));
+
+  let line = `M${pts[0].x},${pts[0].y}`;
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const cx = ((a.x + b.x) / 2).toFixed(1);
+    line += ` C${cx},${a.y} ${cx},${b.y} ${b.x},${b.y}`;
+  }
+  const last = pts[pts.length - 1];
+  const area = `${line} L${last.x},${H - 2} L${pts[0].x},${H - 2} Z`;
+  const avgY = toY(avg).toFixed(1);
+  const gradId = 'pt-cache-spark-grad';
+  const defaultRight = `近 ${series.length} 次 均值 ${avg.toFixed(1)}%`;
+  const serializedPts = JSON.stringify(pts.map(p => ({
+    x: p.x,
+    y: p.y,
+    v: p.v,
+    idx: p.idx,
+    meta: p.cacheRead > 0 ? `复用 ${fmtSessionTokens(p.cacheRead)}` : p.model,
+    ts: p.ts
+  })));
+
+  return `
+    <div class="pt-ss-chart-card" data-pt-spark-card="1" data-default-left="近期命中趋势" data-default-right="${esc(defaultRight)}">
+      <div class="pt-ss-chart-head">
+        <span class="pt-ss-chart-left" data-pt-spark-left="1">近期命中趋势</span>
+        <span class="pt-ss-chart-right" data-pt-spark-right="1">${esc(defaultRight)}</span>
+      </div>
+      <svg class="pt-ss-spark-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="近期缓存命中率趋势曲线" data-pt-spark-svg="1" data-pt-spark-w="${W}" data-pt-spark-unit="%" data-pt-spark-points="${esc(serializedPts)}">
+        <defs>
+          <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--pt-success, #22c55e)" stop-opacity="0.22" />
+            <stop offset="100%" stop-color="var(--pt-success, #22c55e)" stop-opacity="0" />
+          </linearGradient>
+        </defs>
+        <line x1="${padX}" x2="${W - padX}" y1="${avgY}" y2="${avgY}" stroke="var(--pt-muted, #9ca3af)" stroke-width="1" stroke-dasharray="3 3" opacity="0.45" data-pt-spark-avg-line="1" />
+        <path d="${area}" fill="url(#${gradId})" />
+        <path d="${line}" fill="none" stroke="var(--pt-success, #22c55e)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+        <g data-pt-spark-last="1">
+          <circle cx="${last.x}" cy="${last.y}" r="6" fill="var(--pt-success, #22c55e)" fill-opacity="0.18" />
+          <circle cx="${last.x}" cy="${last.y}" r="2.8" fill="var(--pt-success, #22c55e)" />
+        </g>
+        <line x1="0" x2="0" y1="2" y2="${H - 2}" stroke="var(--pt-fg, #f3f4f6)" stroke-width="1" stroke-dasharray="2 2" opacity="0.35" style="display:none;" data-pt-spark-guide="1" />
+        <circle cx="0" cy="0" r="3.6" fill="var(--pt-card, #14161b)" stroke="var(--pt-success, #22c55e)" stroke-width="2" style="display:none;" data-pt-spark-hover-dot="1" />
+      </svg>
+    </div>
+  `;
+}
+
+function renderCachePopoverHtml(live, options = {}) {
+  const ctx = live?.thread?.unresolved ? null : (live?.context || null);
+  const stats = ctx?.sessionStats || null;
+
+  const windowMs = Number(stats?.cacheWindowMs || ctx?.cacheWindowMs) || 300000;
+  const winLabel = fmtCacheWindowLabel(windowMs);
+  const ttlSource = stats?.cacheTtlSource || 'default';
+  const ttlSourceLabel = ttlSource === 'learned'
+    ? '实测校准'
+    : ttlSource === 'tightened'
+      ? '实测收紧'
+      : '默认估算';
+  const ttlSamples = Number(stats?.cacheTtlSamples) || 0;
+
+  const lastReqAtMs = Number.isFinite(Number(ctx?.lastRequestAtMs)) && Number(ctx.lastRequestAtMs) > 0
+    ? Number(ctx.lastRequestAtMs)
+    : null;
+  const snapNow = options?.staticClock
+    ? lastReqAtMs
+    : (Number.isFinite(Number(live?.updatedAtMs)) ? Number(live.updatedAtMs) : lastReqAtMs);
+  const remainingMs = lastReqAtMs != null && snapNow != null
+    ? Math.max(0, windowMs - Math.max(0, snapNow - lastReqAtMs))
+    : (ctx?.cacheRemainingMs != null && Number.isFinite(Number(ctx.cacheRemainingMs)) ? Math.max(0, Number(ctx.cacheRemainingMs)) : null);
+  const remainPct = remainingMs != null && windowMs > 0
+    ? Math.max(0, Math.min(100, (remainingMs / windowMs) * 100))
+    : 0;
+
+  const latestHit = stats?.latestCacheHitPercent ?? ctx?.cacheHitPercent ?? null;
+  const sessionHit = stats?.cacheHitPercent ?? null;
+  const hitStr = latestHit != null && Number.isFinite(Number(latestHit)) ? `${Number(latestHit).toFixed(1)}%` : '-';
+
+  let stage = 'empty';
+  let statusText = '暂无缓存数据';
+  let toneColor = 'var(--pt-muted, #9ca3af)';
+  if (lastReqAtMs != null || latestHit != null) {
+    if (remainingMs != null && remainingMs > 90_000) {
+      stage = 'warm';
+      statusText = latestHit != null ? `热缓存 (${hitStr})` : '热缓存';
+      toneColor = 'var(--pt-success, #22c55e)';
+    } else if (remainingMs != null && remainingMs > 0) {
+      stage = 'expiring';
+      statusText = latestHit != null ? `即将冷却 (${hitStr})` : '即将冷却';
+      toneColor = 'var(--pt-warning, #f59e0b)';
+    } else {
+      stage = 'cold';
+      statusText = latestHit != null ? `已冷却 (上次 ${hitStr})` : '已冷却';
+      toneColor = 'var(--pt-muted, #9ca3af)';
+    }
+  }
+
+  const latestCacheRead = Number(ctx?.cacheReadTokens) || 0;
+  const latestTotalIn = latestCacheRead + (Number(ctx?.inputTokens) || 0);
+  const savedUsd = stats?.savedUsd != null && Number.isFinite(Number(stats.savedUsd)) && Number(stats.savedUsd) > 0
+    ? Number(stats.savedUsd)
+    : null;
+  const anomalyCount = Number(stats?.cacheAnomalyCount) || 0;
+  const dropInfo = describeCacheDropAttribution(stats?.cacheDropAttribution);
+  const sparkHtml = renderCacheHitSparklineHtml(stats?.cacheSeries, sessionHit);
+  const hasCacheData = Boolean(lastReqAtMs != null || latestHit != null || (stats?.cacheReadTokens > 0));
+
+  return `
+    <div class="pt-ss-section" data-pt-cache-popover="1" data-last-req-ms="${lastReqAtMs ?? ''}" data-window-ms="${windowMs}" data-latest-hit="${esc(hitStr)}" data-stage="${stage}">
+      <div class="pt-cache-head">
+        <div class="pt-cache-head-left">
+          <span class="pt-cache-title">隐式缓存热度</span>
+          <span class="pt-cache-status" data-pt-cache-status="1" style="color:${toneColor};">${esc(statusText)}</span>
+        </div>
+        <span class="pt-cache-countdown" data-pt-cache-countdown="1">${esc(remainingMs != null ? fmtMmSs(remainingMs) : '--:--')}</span>
+      </div>
+      <div class="pt-cache-track">
+        <div class="pt-cache-fill" data-pt-cache-bar="1" style="width:${remainPct.toFixed(1)}%;background:${toneColor};"></div>
+      </div>
+      <div class="pt-cache-meta" data-pt-cache-ttl-meta="1" data-ttl-source="${esc(ttlSource)}">
+        <span>观察窗口 ${esc(winLabel)}（${esc(ttlSourceLabel)}）</span>
+        ${ttlSamples > 0 ? `<span>已校准 ${ttlSamples} 次</span>` : ''}
+      </div>
+      ${renderSessionStatsRowHtml('本步缓存命中', hitStr, { testId: 'cache-latest-hit' })}
+      ${renderSessionStatsRowHtml('会话累计命中', sessionHit != null ? `${Number(sessionHit).toFixed(1)}%` : '-', { testId: 'cache-session-hit' })}
+      ${latestTotalIn > 0 ? renderSessionStatsRowHtml('本步复用 / 输入', `${fmtSessionTokens(latestCacheRead)} / ${fmtSessionTokens(latestTotalIn)}`, { testId: 'cache-step-io' }) : ''}
+      ${renderSessionStatsRowHtml('累计缓存读取', fmtSessionTokens(stats?.cacheReadTokens ?? (latestCacheRead > 0 ? latestCacheRead : null)), { testId: 'cache-total-read' })}
+      ${(stats?.cacheWriteTokens > 0) ? renderSessionStatsRowHtml('累计缓存写入', fmtSessionTokens(stats.cacheWriteTokens), { testId: 'cache-total-write' }) : ''}
+      ${savedUsd != null ? `<div class="pt-ss-row" data-pt-ss="cache-saved-usd"><span class="pt-ss-label">累计节省费用</span><span class="pt-ss-val pt-text-success">${esc(fmtUsd(savedUsd))}</span></div>` : ''}
+      ${anomalyCount > 0 ? `<div class="pt-ss-row" data-pt-ss="cache-anomalies"><span class="pt-ss-label">短间隔掉缓存</span><span class="pt-ss-val pt-text-warning">${anomalyCount} 次</span></div>` : ''}
+      ${sparkHtml}
+      ${dropInfo ? `
+        <div class="pt-cache-drop-card tone-${dropInfo.tone}" data-pt-cache-drop="1" data-drop-cause="${esc(stats.cacheDropAttribution.cause)}">
+          <span class="pt-cache-drop-title">${esc(dropInfo.title)}</span>
+          <span class="pt-cache-drop-detail">${esc(dropInfo.detail)}</span>
+        </div>
+      ` : ''}
+      ${!hasCacheData ? '<div class="pt-ss-empty-note">当前会话暂无缓存记录，发送消息后自动更新。</div>' : ''}
+    </div>
+    <div class="pt-ss-divider"></div>
+    <div class="pt-ss-footer">
+      <div class="pt-cache-note">云端会自动缓存最近约 ${esc(winLabel)} 发过的对话前缀（命中可显著降低输入开销并加速响应）；倒计时归零后下次发话可能重新全价读取。</div>
+    </div>
+  `;
+}
+
 function renderComposerBarHtml(live, options = {}) {
   const hideWhenUnresolved = Boolean(options?.hideWhenUnresolved);
   const inline = Boolean(options?.inline);
+  const openPopover = options?.openPopover || (options?.statsOpen ? 'speed' : null);
+  const speedOpen = openPopover === 'speed';
+  const cacheOpen = openPopover === 'cache';
   const barClass = inline ? 'pt-usage-bar pt-usage-inline' : 'pt-usage-bar';
   if (live?.thread?.unresolved) {
     if (hideWhenUnresolved) {
@@ -3550,12 +4259,12 @@ function renderComposerBarHtml(live, options = {}) {
   const stale = Boolean(ctx?.stale && !ctx?.liveStreaming);
 
   const speedTip = speedDisplay.source === 'none'
-    ? renderUsageTipHtml('生成速度', '', '暂无数据')
+    ? renderUsageTipHtml('生成速度', '', '暂无数据 · 点击展开会话统计')
     : speedDisplay.source === 'live-stream'
-      ? renderUsageTipHtml('实时速度', '估算', '生成中估算，完成后校准', 'pt-text-accent')
+      ? renderUsageTipHtml('实时速度', '估算', '生成中估算 · 点击展开会话统计', 'pt-text-accent')
       : speedDisplay.source === 'throughput'
-        ? renderUsageTipHtml('整轮吞吐', '估算', '含等待与工具耗时')
-        : renderUsageTipHtml('解码速度', '近 10 次', '纯输出速率，不含首字等待');
+        ? renderUsageTipHtml('整轮吞吐', '估算', '含等待与工具耗时 · 点击展开统计')
+        : renderUsageTipHtml('解码速度', '近 10 次', '纯输出速率 · 点击展开会话统计');
 
   const ttftTip = !hasTtft
     ? renderUsageTipHtml('首字延迟', '', '暂无首字数据')
@@ -3565,11 +4274,11 @@ function renderComposerBarHtml(live, options = {}) {
   const totalIn = cacheRead + (Number(ctx?.inputTokens) || 0);
   const cacheTtlTag = ctx?.cacheRemainingMs > 0 ? `保活 ${fmtDuration(ctx.cacheRemainingMs)}` : '';
   const cacheTip = !hasCache
-    ? renderUsageTipHtml('缓存命中', '', '暂无缓存数据')
+    ? renderUsageTipHtml('缓存命中', '', '暂无缓存数据 · 点击展开缓存详情')
     : renderUsageTipHtml(
         '缓存命中',
         cacheTtlTag,
-        totalIn > 0 ? `复用 ${fmtTokens(cacheRead)} / 输入 ${fmtTokens(totalIn)}` : '输入缓存复用率',
+        totalIn > 0 ? `复用 ${fmtTokens(cacheRead)} / 输入 ${fmtTokens(totalIn)} · 点击展开` : '输入缓存复用率 · 点击展开详情',
         cacheTtlTag ? 'pt-text-success' : ''
       );
 
@@ -3597,7 +4306,7 @@ function renderComposerBarHtml(live, options = {}) {
   return `
     <div class="${barClass}" role="status" data-hidden="false" data-stale="${stale ? 'true' : 'false'}"${remoteInfo?.connected ? ' data-remote="true"' : ''} aria-label="${esc(ariaLabel)}">
       ${remotePillHtml}
-      <span class="pt-usage-item" data-usage="speed" data-live="${isLiveStream ? 'true' : 'false'}">
+      <span class="pt-usage-item" data-usage="speed" data-live="${isLiveStream ? 'true' : 'false'}" data-pt-action="toggle-session-stats" data-open="${speedOpen ? 'true' : 'false'}" role="button" tabindex="0" aria-haspopup="dialog" aria-expanded="${speedOpen ? 'true' : 'false'}">
         <svg class="pt-usage-icon" viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M2 12.5a6 6 0 0 1 12 0" />
           <path d="M8 12.5 10.8 8.6" />
@@ -3616,7 +4325,7 @@ function renderComposerBarHtml(live, options = {}) {
         ${ttftTip}
       </span>
       <span class="pt-usage-sep" aria-hidden="true"></span>
-      <span class="pt-usage-item" data-usage="cache">
+      <span class="pt-usage-item" data-usage="cache" data-pt-action="toggle-cache-popover" data-open="${cacheOpen ? 'true' : 'false'}" role="button" tabindex="0" aria-haspopup="dialog" aria-expanded="${cacheOpen ? 'true' : 'false'}">
         <svg class="pt-usage-icon" viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M8 2.2c2.5 0 4.5.8 4.5 1.8S10.5 5.8 8 5.8 3.5 5 3.5 4 5.5 2.2 8 2.2Z" />
           <path d="M3.5 4v8c0 1 2 1.8 4.5 1.8s4.5-.8 4.5-1.8V4" />
@@ -5065,8 +5774,8 @@ function renderRequestsTableCardHtml(data,s={}) {
     const reqSessionTitle = formatSessionDisplayTitle(r.t3ThreadTitle, r.t3ThreadId || r.nativeSessionId || '', { isRemote: Boolean(r.isRemote), machineLabel: r.machineLabel || '' });
     const values=[esc(fmtTime(r.timestampMs)), '<i class="pt-led-dot '+(r.providerDriver==='codex'?'cx':'')+'"></i>'+esc(r.accountId)+' <small>'+esc(whereMeta)+'</small>',
       esc(r.modelId),esc(r.effort || '—'),esc(reqSessionTitle || '—'),fmtTokens(r.inputTokens),fmtTokens(r.outputTokens),fmtTokens(r.cacheWriteTokens),fmtTokens(r.cacheReadTokens),ledPct(r.cacheHitPercent),fmtUsd(r.costUsd),fmtDuration(r.ttftMs),fmtDuration(r.durationMs),r.tps!=null?(r.tpsEstimated || r.tpsKind==='e2e-estimate'?'≥':'')+Math.round(r.tps)+' tok/s':'—',
-      '<b class="pt-led-st '+esc(r.status)+'">● '+ledStatus(r)+'</b>'+[r.retries?'重试 '+r.retries:'',r.cacheAnomaly?.label,r.excludedCompaction?'压缩排除':''].filter(Boolean).map(b=>'<small>'+esc(b)+'</small>').join('')];
-    const tip={2:r.modelRaw,4:r.t3ThreadTitle || r.nativeSessionId,6:'思考 '+fmtTokens(r.thinkingTokens),11:ttft,12:(r.durationMs ?? '—')+' ms · ≤10s 快 · 10–30s 中 · >30s 慢 · '+ttft,13:r.tpsKind==='generation'?'流式生成实测':r.tpsKind==='e2e-estimate'?'端到端耗时推算的速度下限':'暂无计时'};
+      '<b class="pt-led-st '+esc(r.status)+'">● '+ledStatus(r)+'</b>'+[r.retries?'重试 '+r.retries+(r.retryDelayMs!=null?' · 耽误 '+fmtDuration(r.retryDelayMs):''):'',r.cacheAnomaly?.label,r.excludedCompaction?'压缩排除':''].filter(Boolean).map(b=>'<small>'+esc(b)+'</small>').join('')];
+    const tip={2:r.modelRaw,4:r.t3ThreadTitle || r.nativeSessionId,6:'思考 '+fmtTokens(r.thinkingTokens),11:ttft,12:(r.durationMs ?? '—')+' ms · ≤10s 快 · 10–30s 中 · >30s 慢 · '+ttft+(r.retryDelayMs!=null?' · 重试耽误 '+fmtDuration(r.retryDelayMs):''),13:r.tpsKind==='generation'?'流式生成实测':r.tpsKind==='e2e-estimate'?'端到端耗时推算的速度下限':'暂无计时'};
     return '<tr tabindex="0" data-pt-led-row="'+i+'" class="'+(r.cacheAnomaly?'pt-row-anomaly':'')+'">'+cols.map(([,cls],j)=>'<td class="'+cls+(j===9 && r.cacheHitPercent!=null?' hit-'+(r.cacheHitPercent>=80?'high':r.cacheHitPercent>=40?'mid':'low'):'')+(j===12 && r.durationMs!=null?' duration-'+(r.durationMs<=10000?'fast':r.durationMs<=30000?'slow':'long'):'')+'" '+(j===12?'data-ttft="'+(r.ttftMs==null?'':'首字 '+fmtDuration(r.ttftMs))+'" ':'')+'title="'+esc(tip[j] ?? '')+'">'+values[j]+'</td>').join('')+'</tr>';
   }).join('');
   const quickJumps = t ? [
@@ -5086,7 +5795,8 @@ function ledDetail(r,p,data) {
   const i=p.items.indexOf(r),session=r.t3ThreadId || r.nativeSessionId;
   const dt=(k,v)=>'<dt>'+k+'</dt><dd>'+esc(v ?? '—')+'</dd>';
   const multiMachine = (data?.facets?.machines?.length || 0) > 1 || Boolean(r.isRemote);
-  const pairs=[['时间',new Date(r.timestampMs).toLocaleString()],['计费时间',r.billingTsMs!=null?new Date(r.billingTsMs).toLocaleString():null],...(multiMachine?[['所属电脑',(r.machineLabel || r.machineId || '本机')+(r.isRemote?'（远端同步）':'（本机）')]]:[]),['渠道 / 账号',[r.providerDriver,r.accountId].join(' / ')],['数据来源',(ledLabels[r.sourceGroup] || '其他')+' · '+r.sourceKey],['模型 / 原始模型名',[r.modelId,r.modelRaw].join(' / ')],['推理强度 / 角色',[r.effort,r.role].filter(Boolean).join(' / ') || '—'],['所属会话',[r.t3ThreadTitle,r.t3ThreadId].filter(Boolean).join(' · ') || '—'],['原生会话 ID',r.nativeSessionId],['状态 / 重试',ledStatus(r)+' · '+r.retries+' 次重试'],['Token 拆解',[['输入',r.inputTokens],['输出',r.outputTokens],['缓存读',r.cacheReadTokens],['缓存写',r.cacheWriteTokens],['思考',r.thinkingTokens]].map(([k,v])=>k+' '+(v??'—')).join(' · ')],['上下文窗口',(r.contextUsedTokens??'—')+' / '+(r.contextMaxTokens??'—')+' · '+ledPct(r.contextMaxTokens && r.contextUsedTokens!=null?100*r.contextUsedTokens/r.contextMaxTokens:null)],['缓存命中率',ledPct(r.cacheHitPercent)],['缓存诊断',r.cacheAnomaly?r.cacheAnomaly.reason+' · 间隔 '+fmtDuration(r.cacheAnomaly.gapMs)+' · '+ledPct(r.cacheAnomaly.prevHit)+' → '+ledPct(r.cacheAnomaly.curHit)+' · 缓存 '+r.cacheAnomaly.prevCache+' → '+r.cacheAnomaly.curCache:r.excludedCompaction?'上下文压缩已排除':'—'],['参考费用 / 缓存节省',fmtUsd(r.costUsd)+' / '+fmtUsd(r.savedUsd)],['耗时拆解','总耗时 '+fmtDuration(r.durationMs)+' · 首字 '+fmtDuration(r.ttftMs)+' · 流式生成 '+fmtDuration(r.streamingMs)],['输出速度',r.tps!=null?(r.tpsEstimated?'≥':'')+r.tps+' tok/s · '+(r.tpsKind==='generation'?'流式生成实测':'端到端估算'):'—'],['请求 ID',r.id],['去重键',r.dedupeKey]];
+  const retryDelaySummary = r.retryDelayMs != null ? ' · 耽误 ' + fmtDuration(r.retryDelayMs) : '';
+  const pairs=[['时间',new Date(r.timestampMs).toLocaleString()],['计费时间',r.billingTsMs!=null?new Date(r.billingTsMs).toLocaleString():null],...(multiMachine?[['所属电脑',(r.machineLabel || r.machineId || '本机')+(r.isRemote?'（远端同步）':'（本机）')]]:[]),['渠道 / 账号',[r.providerDriver,r.accountId].join(' / ')],['数据来源',(ledLabels[r.sourceGroup] || '其他')+' · '+r.sourceKey],['模型 / 原始模型名',[r.modelId,r.modelRaw].join(' / ')],['推理强度 / 角色',[r.effort,r.role].filter(Boolean).join(' / ') || '—'],['所属会话',[r.t3ThreadTitle,r.t3ThreadId].filter(Boolean).join(' · ') || '—'],['原生会话 ID',r.nativeSessionId],['状态 / 重试',ledStatus(r)+' · '+r.retries+' 次重试'+retryDelaySummary],['Token 拆解',[['输入',r.inputTokens],['输出',r.outputTokens],['缓存读',r.cacheReadTokens],['缓存写',r.cacheWriteTokens],['思考',r.thinkingTokens]].map(([k,v])=>k+' '+(v??'—')).join(' · ')],['上下文窗口',(r.contextUsedTokens??'—')+' / '+(r.contextMaxTokens??'—')+' · '+ledPct(r.contextMaxTokens && r.contextUsedTokens!=null?100*r.contextUsedTokens/r.contextMaxTokens:null)],['缓存命中率',ledPct(r.cacheHitPercent)],['缓存诊断',r.cacheAnomaly?r.cacheAnomaly.reason+' · 间隔 '+fmtDuration(r.cacheAnomaly.gapMs)+' · '+ledPct(r.cacheAnomaly.prevHit)+' → '+ledPct(r.cacheAnomaly.curHit)+' · 缓存 '+r.cacheAnomaly.prevCache+' → '+r.cacheAnomaly.curCache:r.excludedCompaction?'上下文压缩已排除':'—'],['参考费用 / 缓存节省',fmtUsd(r.costUsd)+' / '+fmtUsd(r.savedUsd)],['耗时拆解','总耗时 '+fmtDuration(r.durationMs)+' · 首字 '+fmtDuration(r.ttftMs)+' · 流式生成 '+fmtDuration(r.streamingMs)+(r.retryDelayMs!=null?' · 重试耽误 '+fmtDuration(r.retryDelayMs)+'（含失败尝试与退避）':'')],['输出速度',r.tps!=null?(r.tpsEstimated?'≥':'')+r.tps+' tok/s · '+(r.tpsKind==='generation'?'流式生成实测':'端到端估算'):'—'],['请求 ID',r.id],['去重键',r.dedupeKey]];
   const canStep=j=>Boolean(p.items[j] || (j<0 ? p.page>1 : p.page<p.totalPages));
   const step=(j,label)=>'<button class="pt-btn" data-pt-led-row="'+j+'" '+(!canStep(j)?'disabled':'')+'>'+label+'</button>';
   return '<article class="pt-led-req"><div class="pt-led-bar">'+ledBtn('back',1,'‹ 返回请求明细')+step(i-1,'← 上一条')+step(i+1,'下一条 →')+(!r.isRemote && (r.t3ThreadId || r.nativeSessionId)?errorButton('focus','前往 T3 Code 对话',{thread:r.t3ThreadId || '',native:r.nativeSessionId || '',title:r.t3ThreadTitle || session}):'')+(session?ledBtn('session',session,'筛选此会话'):'')+errorButton('copy','复制诊断摘要',{text:pairs.map(([k,v])=>k+' '+(v??'—')).concat(r.errorText || '').join('\n')})+'</div><h3>'+esc(r.modelId || r.modelRaw)+' <small class="pt-led-st '+esc(r.status)+'">● '+ledStatus(r)+(r.cacheAnomaly?.label?' · '+esc(r.cacheAnomaly.label):'')+'</small></h3><div class="pt-led-box"><dl class="pt-led-dl">'+pairs.map(([k,v])=>dt(k,v)).join('')+'</dl>'+((r.retries || r.status==='error' || r.status==='canceled')?'<h4>'+esc(ERROR_CODE_LABELS[r.errorCode] || r.errorCode || '错误信息')+'</h4><pre>'+esc(r.errorText || '未记录错误文本')+'</pre>'+(r.status==='canceled'?'':'<p>健康替代模型 · '+esc(data?.errorInsights?.healthyAlternatives?.filter(m=>m!==r.modelId).join('、') || '暂无')+'</p>'):'')+'</div></article>';
@@ -6085,6 +6795,16 @@ function renderStandaloneAttachCardHtml(statusData = null, cfg = {}, hostState =
           <span class="pt-switch-track"></span>
         </label>
       </div>
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">启动 T3Tools 时自动启动 T3 Code</div>
+          <div class="setting-desc">启动 T3Tools 时若 T3 Code 未运行，自动以吸附模式拉起（重启或更新 T3Tools 时不触发）</div>
+        </div>
+        <label class="pt-switch">
+          <input type="checkbox" data-pt-setting="launchT3OnStartup" ${cfg.launchT3OnStartup !== false ? 'checked' : ''} />
+          <span class="pt-switch-track"></span>
+        </label>
+      </div>
       <details class="pt-settings-details" data-pt-details-key="attach-shortcut"${shortcutOpen ? ' open' : ''}>
         <summary>启动路径与快捷方式调试参数</summary>
         <div class="pt-settings-details-body">
@@ -6204,6 +6924,16 @@ function renderSettingsViewHtml(statusData = null, fallbackSettings = null, {
         </div>
         <label class="pt-switch">
           <input type="checkbox" data-pt-setting="closeT3ToTray" ${cfg.closeT3ToTray ? 'checked' : ''} />
+          <span class="pt-switch-track"></span>
+        </label>
+      </div>
+      <div class="setting-row" style="width:100%;">
+        <div>
+          <div class="setting-label">启动 T3Tools 时自动启动 T3 Code</div>
+          <div class="setting-desc">启动 T3Tools 时若 T3 Code 未运行，自动以吸附模式拉起（重启或更新 T3Tools 时不触发）</div>
+        </div>
+        <label class="pt-switch">
+          <input type="checkbox" data-pt-setting="launchT3OnStartup" ${cfg.launchT3OnStartup !== false ? 'checked' : ''} />
           <span class="pt-switch-track"></span>
         </label>
       </div>
@@ -6617,8 +7347,13 @@ function errorDiagnostic(r, data, { compact = false } = {}) {
   const session = r.t3ThreadId || r.nativeSessionId || '';
   const title = formatSessionDisplayTitle(r.t3ThreadTitle, session, { isRemote: Boolean(r.isRemote), machineLabel: r.machineLabel || '' });
   const rawCopyTitle = r.t3ThreadTitle || session;
+  const retryDelayBadge = (r.retries || 0) > 0 && r.retryDelayMs != null
+    ? ' ' + formatRetryDelayBadge(r.retryDelayMs, { resolved: isResolved })
+    : '';
   const metadata = [fmtTime(r.timestampMs), r.accountId, r.modelRaw || r.modelId, r.t3ThreadId, r.nativeSessionId,
-    isFailed ? '结果: 失败' : '结果: 重试后恢复', isResolved ? '处理状态: 已解决' : '', '重试 ' + (r.retries || 0), '耗时 ' + fmtDuration(r.durationMs), '首字 ' + fmtDuration(r.ttftMs)].filter(Boolean).join(' · ');
+    isFailed ? '结果: 失败' : '结果: 重试后恢复', isResolved ? '处理状态: 已解决' : '', '重试 ' + (r.retries || 0),
+    r.retryDelayMs != null ? '重试耽误 ' + fmtDuration(r.retryDelayMs) : '',
+    '耗时 ' + fmtDuration(r.durationMs), '首字 ' + fmtDuration(r.ttftMs)].filter(Boolean).join(' · ');
   const alternatives = (data?.errorInsights?.healthyAlternatives || []).filter(m => m !== r.modelId);
   const advice = r.errorCode === 'rate-limit'
     ? `<span>触发限流，建议切换至有余量的账号：</span> ${errorButton('quotas','查看账号额度 →')}`
@@ -6631,8 +7366,8 @@ function errorDiagnostic(r, data, { compact = false } = {}) {
   const detailCls = isResolved ? 'is-resolved' : isFailed ? 'is-error' : 'is-recovered';
   const statusBadgeCls = isResolved ? 'pt-badge-muted' : isFailed ? 'pt-badge-err' : 'pt-badge-warn';
   const summaryHtml = compact
-    ? `<summary title="展开查看完整报错与诊断">${esc(preview || '查看报错详情')}</summary>`
-    : `<summary title="点击展开完整报错与诊断"><span class="pt-mono pt-muted">${esc(fmtTime(r.timestampMs))}</span> · <strong class="pt-mono">${esc(r.modelId)}</strong> · <span title="${esc(rawCopyTitle)}">${esc(title)}</span> ${isResolved ? '<span class="pt-badge pt-badge-ok">已解决</span> ' : ''}<span class="pt-badge ${statusBadgeCls}">${esc(statusTag)}</span> <span class="pt-muted">${esc(preview)}</span></summary>`;
+    ? `<summary title="展开查看完整报错与诊断">${esc(preview || '查看报错详情')}${retryDelayBadge}</summary>`
+    : `<summary title="点击展开完整报错与诊断"><span class="pt-mono pt-muted">${esc(fmtTime(r.timestampMs))}</span> · <strong class="pt-mono">${esc(r.modelId)}</strong> · <span title="${esc(rawCopyTitle)}">${esc(title)}</span> ${isResolved ? '<span class="pt-badge pt-badge-ok">已解决</span> ' : ''}<span class="pt-badge ${statusBadgeCls}">${esc(statusTag)}</span>${retryDelayBadge} <span class="pt-muted">${esc(preview)}</span></summary>`;
   return `<details class="pt-error-detail ${detailCls}">${summaryHtml}
     <pre>${esc(r.errorText || '未记录错误文本')}</pre>
     <div class="pt-error-detail-meta pt-mono">${esc(metadata)}</div>
@@ -6686,10 +7421,18 @@ function renderErrorTracker(data, state = {}) {
   const unreadBadge = unreadTotal > 0
     ? `<span class="pt-badge ${unreadTone} pt-mono" title="待处理失败 ${summary.unreadCount || 0} · 待处理重试恢复 ${summary.unreadRecoveredCount || 0}">${unreadTotal} 待处理</span>`
     : `<span class="pt-badge pt-badge-ok">${totalIncidents > 0 ? '已全部解决' : '无异常'}</span>`;
+  const summaryRetryDelayBadge = summary.maxRetryDelayMs != null
+    ? formatRetryDelayBadge(summary.maxRetryDelayMs, {
+        prefix: (summary.totalRetried || 0) > 1 ? '最长重试耽误' : '重试耽误',
+        resolved: !hasUnresolvedRecovered && !hasUnresolvedFailed,
+        title: `累计重试耽误 ${fmtDuration(summary.totalRetryDelayMs || 0)} · 单次最长 ${fmtDuration(summary.maxRetryDelayMs)}${summary.severeRetryCount ? ` · ≥1分钟 ${summary.severeRetryCount} 次` : ''}${summary.criticalRetryCount ? ` · ≥10分钟 ${summary.criticalRetryCount} 次` : ''}`
+      })
+    : '';
   const countSplitBadges = `
     <span class="pt-badge pt-badge-muted pt-mono" title="失败与重试恢复合计（历史记录保留可查）">共 ${totalIncidents}</span>
     <span class="pt-badge ${hasUnresolvedFailed ? 'pt-badge-err' : 'pt-badge-muted'} pt-mono">失败 ${summary.totalErrors}</span>
     <span class="pt-badge ${hasUnresolvedRecovered ? 'pt-badge-warn' : 'pt-badge-muted'} pt-mono">重试恢复 ${recoveredTotal}</span>
+    ${summaryRetryDelayBadge}
   `;
   const emptyHint = onlyToday
     ? '今日暂无异常'
@@ -6780,6 +7523,13 @@ function renderErrorTracker(data, state = {}) {
           <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
             ${s.errorCount > 0 ? `<span class="pt-badge ${isResolved ? 'pt-badge-muted' : 'pt-badge-err'} pt-mono">失败 ${s.errorCount}</span>` : ''}
             ${sRecovered > 0 ? `<span class="pt-badge ${isResolved ? 'pt-badge-muted' : 'pt-badge-warn'} pt-mono">重试恢复 ${sRecovered}</span>` : ''}
+            ${s.maxRetryDelayMs != null ? formatRetryDelayBadge(s.maxRetryDelayMs, {
+              prefix: s.totalRetryDelayMs > s.maxRetryDelayMs ? '最长耽误' : '耽误',
+              resolved: isResolved,
+              title: s.totalRetryDelayMs > s.maxRetryDelayMs
+                ? `累计重试耽误 ${fmtDuration(s.totalRetryDelayMs)} · 单次最长 ${fmtDuration(s.maxRetryDelayMs)}`
+                : ''
+            }) : ''}
             ${codeBadges}
           </div>
           ${s.latestErrorText ? `<div class="pt-muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(s.latestErrorText)}">${esc(s.latestErrorText.slice(0,110))}</div>` : ''}

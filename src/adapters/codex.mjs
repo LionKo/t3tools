@@ -5,7 +5,7 @@ import zlib from 'node:zlib';
 import { findLatestUsageScanCache } from '../core/paths.mjs';
 import { normalizeModelIdentity } from '../core/pricing.mjs';
 import { classifyErrorCode, isUserCanceledError } from './antigravity.mjs';
-import { computeTurnCacheHit, summarizeThreadUsageMetrics } from '../analytics/usage-metrics.mjs';
+import { computeTurnCacheHit, summarizeSessionStats, summarizeThreadUsageMetrics } from '../analytics/usage-metrics.mjs';
 
 export const HAS_NATIVE_ZSTD = typeof zlib.zstdDecompressSync === 'function';
 const COLD_HYDRATE_LIMIT = 8;
@@ -260,9 +260,13 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
   const accountId = threadLink?.accountId || 'codex';
   const requests = [];
   let lastTurnStartMs = null;
+  let turnStartCount = 0;
+  const seenTurnIds = new Set();
   let pendingCompaction = false;
   let compactionCount = 0;
   let pendingRetries = 0;
+  let pendingRetryStartMs = null;
+  let pendingRetryEndMs = null;
   let pendingErrorText = '';
   let latestContext = null;
   let seq = 0;
@@ -270,6 +274,7 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
   for (const ev of filteredEvents) {
     if (ev.kind === 'turn_start') {
       lastTurnStartMs = ev.tsMs;
+      turnStartCount += 1;
       continue;
     }
     if (ev.kind === 'compaction') {
@@ -278,6 +283,12 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
       continue;
     }
     if (ev.kind === 'retry') {
+      if (pendingRetries === 0) {
+        pendingRetryStartMs = (lastTurnStartMs != null && ev.tsMs >= lastTurnStartMs && (ev.tsMs - lastTurnStartMs) < 3600000)
+          ? lastTurnStartMs
+          : ev.tsMs;
+      }
+      pendingRetryEndMs = ev.tsMs;
       pendingRetries++;
       pendingErrorText = [pendingErrorText, ev.errMsg].filter(Boolean).join(' | ').slice(0, 1000);
       continue;
@@ -287,6 +298,13 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
       const norm = normalizeModelIdentity(ev.model);
       const sid = nativeThreadId || filePath.split(/[\\/]/).pop() || 'codex';
       const canceledByUser = isUserCanceledError(ev.errMsg);
+      const retryDelayMs = pendingRetries > 0 && pendingRetryStartMs != null && pendingRetryEndMs != null
+        ? (() => {
+            const endMs = ev.tsMs >= pendingRetryStartMs ? ev.tsMs : pendingRetryEndMs;
+            const d = endMs - pendingRetryStartMs;
+            return d >= 0 && d <= 86400000 ? d : null;
+          })()
+        : null;
       requests.push({
         id: `codex-err:${sid}:${ev.tsMs}:${seq}`,
         dedupeKey: null,
@@ -319,17 +337,21 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
         status: canceledByUser ? 'canceled' : 'error',
         outcomeKnown: !canceledByUser,
         retries: pendingRetries,
+        retryDelayMs,
         errorCode: canceledByUser ? 'canceled' : classifyErrorCode(ev.errMsg),
         errorText: ev.errMsg.slice(0, 1000),
         compactionBefore: pendingCompaction
       });
       pendingCompaction = false;
       pendingRetries = 0;
+      pendingRetryStartMs = null;
+      pendingRetryEndMs = null;
       pendingErrorText = '';
       continue;
     }
 
     if (ev.kind === 'ledger' || ev.kind === 'legacy') {
+      if (ev.turnId) seenTurnIds.add(ev.turnId);
       const usage = ev.usage;
       const totalInput = Math.max(0, Number(usage.input_tokens) || 0);
       const cacheRead = Math.max(0, Number(usage.cached_input_tokens) || 0);
@@ -401,6 +423,9 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
         status: 'success',
         outcomeKnown: true,
         retries: pendingRetries,
+        retryDelayMs: pendingRetries > 0 && pendingRetryStartMs != null && pendingRetryEndMs != null && pendingRetryEndMs > pendingRetryStartMs && (pendingRetryEndMs - pendingRetryStartMs) <= 86400000
+          ? (pendingRetryEndMs - pendingRetryStartMs)
+          : null,
         errorCode: pendingRetries > 0 ? classifyErrorCode(pendingErrorText) : '',
         errorText: pendingRetries > 0 ? pendingErrorText.slice(0, 1000) : '',
         compactionBefore: pendingCompaction
@@ -438,6 +463,8 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
 
       pendingCompaction = false;
       pendingRetries = 0;
+      pendingRetryStartMs = null;
+      pendingRetryEndMs = null;
       pendingErrorText = '';
     }
   }
@@ -446,6 +473,11 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
     const turnCacheHit = computeTurnCacheHit(requests);
     const usageSummary = summarizeThreadUsageMetrics(requests.slice().reverse());
     const resolvedThroughput = usageSummary.outputThroughput;
+    const codexTurnCount = seenTurnIds.size > 0 ? seenTurnIds.size : (turnStartCount > 0 ? turnStartCount : null);
+    const sessionStats = summarizeSessionStats(requests, {
+      turnCount: codexTurnCount,
+      latestCacheHitPercent: turnCacheHit ?? latestContext.cacheHitPercent
+    });
     latestContext = {
       ...latestContext,
       nativeSessionId: nativeThreadId,
@@ -460,7 +492,9 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
       throughputSamples: usageSummary.throughputSamples,
       tps: resolvedThroughput,
       tpsKind: resolvedThroughput != null ? 'e2e-estimate' : 'none',
-      tpsEstimated: true
+      tpsEstimated: true,
+      cacheWindowMs: sessionStats.cacheWindowMs || 300000,
+      sessionStats
     };
   }
 

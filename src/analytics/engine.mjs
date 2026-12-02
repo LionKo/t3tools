@@ -4,7 +4,7 @@ import { buildRequestLedger } from './request-ledger.mjs';
 import { resolveDateRange } from './weekly-window.mjs';
 import { detectCacheAnomalies } from './cache-anomalies.mjs';
 import { build53WeekHeatmap, formatLocalDay, summarizeAnalytics } from './heatmap-health.mjs';
-import { computeTurnCacheHit, isUsageStale, summarizeThreadUsageMetrics } from './usage-metrics.mjs';
+import { computeTurnCacheHit, isUsageStale, summarizeSessionStats, summarizeThreadUsageMetrics } from './usage-metrics.mjs';
 
 const MAX_RESOLVED_IDS = 500;
 const MAX_RESOLVED_SESSIONS = 200;
@@ -513,7 +513,7 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
       if (!liveContext) {
         const nativeIds = (execution.natives || []).map(n => n.nativeSessionId);
         const recentRows = typeof store.listRecentRequestsForThread === 'function'
-          ? store.listRecentRequestsForThread(execution.threadId, nativeIds, 24)
+          ? store.listRecentRequestsForThread(execution.threadId, nativeIds, 500)
           : (() => {
               const single = store.getLatestRequestForThread(execution.threadId, nativeIds);
               return single ? [single] : [];
@@ -523,6 +523,9 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
           const sameSessionRows = recentRows.filter(r => r.nativeSessionId === hit.nativeSessionId);
           const usageSummary = summarizeThreadUsageMetrics(sameSessionRows, { now, lastRequestAtMs: hit.timestampMs });
           const turnCacheHit = computeTurnCacheHit(sameSessionRows, { newestFirst: true });
+          const sessionStats = summarizeSessionStats(sameSessionRows.slice().reverse(), {
+            latestCacheHitPercent: turnCacheHit ?? hit.cacheHitPercent
+          });
           const used = hit.contextUsedTokens ?? (hit.inputTokens + hit.cacheReadTokens + hit.cacheWriteTokens);
           const max = hit.contextMaxTokens;
           const resolvedTps = usageSummary.decodeSpeed ?? usageSummary.outputThroughput ?? hit.tps;
@@ -560,7 +563,8 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
             tpsKind: resolvedTpsKind,
             tpsEstimated: resolvedTpsEstimated,
             lastRequestAtMs: hit.timestampMs,
-            cacheWindowMs: 300000
+            cacheWindowMs: sessionStats.cacheWindowMs || 300000,
+            sessionStats
           };
         }
       }
@@ -601,6 +605,32 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
           tpsKind: 'live-stream',
           tpsEstimated: true,
           stale: false
+        };
+      }
+      if (liveContext) {
+        const ts = execution.threadStats || null;
+        const baseStats = liveContext.sessionStats || summarizeSessionStats([]);
+        const resolvedTurnCount = ts?.turnCount != null && ts.turnCount > 0
+          ? ts.turnCount
+          : (baseStats.turnCount ?? (execution.run ? 1 : null));
+        const resolvedStepCount = baseStats.stepCount != null && ts?.stepCount != null
+          ? Math.max(baseStats.stepCount, ts.stepCount)
+          : (baseStats.stepCount ?? ts?.stepCount ?? (execution.totalSteps > 0 ? execution.totalSteps : null));
+        const resolvedToolCount = ts?.toolCount != null
+          ? ts.toolCount
+          : baseStats.toolCount;
+        const resolvedToolTimeMs = ts?.toolTimeMs != null
+          ? ts.toolTimeMs
+          : baseStats.toolTimeMs;
+        liveContext = {
+          ...liveContext,
+          sessionStats: {
+            ...baseStats,
+            turnCount: resolvedTurnCount,
+            stepCount: resolvedStepCount,
+            toolCount: resolvedToolCount,
+            toolTimeMs: resolvedToolTimeMs
+          }
         };
       }
     }

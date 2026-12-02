@@ -1634,6 +1634,7 @@ namespace T3ToolsTray
         private static readonly Color ColAccentLight = Color.FromArgb(79, 70, 229);  // --pt-accent #4f46e5
 
         private readonly bool _forceStartInTray;
+        private readonly bool _skipStartupLaunchT3;
         private readonly string _pluginDataDir;
         private readonly string _settingsPath;
         private readonly string _runtimePath;
@@ -1651,11 +1652,13 @@ namespace T3ToolsTray
         private bool _daemonReady;
 
         private bool _autoAttach = true;
+        private bool _launchT3OnStartup = true;
         private bool _minimizeToTray = true;
         private bool _closeT3ToTray = false;
         private bool _startMinimizedToTray = false;
         private bool _autoPatchLauncher = true;
         private bool _launchOnStartup = false;
+        private int _startupLaunchT3Attempted;
 
         private bool _cdpConnected;
         private int _cdpTargets;
@@ -1729,8 +1732,14 @@ namespace T3ToolsTray
         private ManualResetEvent _ipcStopEvent;
 
         public T3ToolsTrayForm(bool forceStartInTray, EventWaitHandle wakeEvent, EventWaitHandle quitEvent)
+            : this(forceStartInTray, false, wakeEvent, quitEvent)
+        {
+        }
+
+        public T3ToolsTrayForm(bool forceStartInTray, bool skipStartupLaunchT3, EventWaitHandle wakeEvent, EventWaitHandle quitEvent)
         {
             _forceStartInTray = forceStartInTray;
+            _skipStartupLaunchT3 = skipStartupLaunchT3;
             _wakeEvent = wakeEvent;
             _quitEvent = quitEvent;
             _ipcStopEvent = new ManualResetEvent(false);
@@ -1872,6 +1881,7 @@ namespace T3ToolsTray
                     if (dict != null)
                     {
                         _autoAttach = GetBool(dict, "autoAttachT3", true);
+                        _launchT3OnStartup = GetBool(dict, "launchT3OnStartup", true);
                         _minimizeToTray = GetBool(dict, "minimizeToTray", true);
                         _closeT3ToTray = GetBool(dict, "closeT3ToTray", false);
                         _startMinimizedToTray = GetBool(dict, "startMinimizedToTray", false);
@@ -2097,6 +2107,7 @@ namespace T3ToolsTray
                     if (s != null)
                     {
                         _autoAttach = GetBool(s, "autoAttachT3", _autoAttach);
+                        _launchT3OnStartup = GetBool(s, "launchT3OnStartup", _launchT3OnStartup);
                         _minimizeToTray = GetBool(s, "minimizeToTray", _minimizeToTray);
                         _closeT3ToTray = GetBool(s, "closeT3ToTray", _closeT3ToTray);
                         _startMinimizedToTray = GetBool(s, "startMinimizedToTray", _startMinimizedToTray);
@@ -2605,6 +2616,7 @@ namespace T3ToolsTray
                     _ownsDaemon = sameChild;
                     _daemonReady = true;
                     TrayLog.Event("ready pid=" + existingPid + " owned=" + sameChild);
+                    TryAutoLaunchT3OnStartupAsync();
                     PollStatusAsync();
                     return;
                 }
@@ -2739,6 +2751,7 @@ namespace T3ToolsTray
                 }
                 else
                 {
+                    TryAutoLaunchT3OnStartupAsync();
                     SafeInvoke(delegate
                     {
                         if (this.Visible) EnsureWebViewInitialized();
@@ -3398,6 +3411,7 @@ namespace T3ToolsTray
                 if (settings != null)
                 {
                     _autoAttach = GetBool(settings, "autoAttachT3", _autoAttach);
+                    _launchT3OnStartup = GetBool(settings, "launchT3OnStartup", _launchT3OnStartup);
                     _minimizeToTray = GetBool(settings, "minimizeToTray", _minimizeToTray);
                     _closeT3ToTray = GetBool(settings, "closeT3ToTray", _closeT3ToTray);
                     _startMinimizedToTray = GetBool(settings, "startMinimizedToTray", _startMinimizedToTray);
@@ -3803,6 +3817,63 @@ namespace T3ToolsTray
             }
         }
 
+        private void TryAutoLaunchT3OnStartupAsync()
+        {
+            if (_exiting || _skipStartupLaunchT3 || !_launchT3OnStartup) return;
+            if (Interlocked.Exchange(ref _startupLaunchT3Attempted, 1) != 0) return;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    if (_exiting) return;
+                    if (IsT3CodeUiRunning())
+                    {
+                        TrayLog.Event("startup auto-launch skipped: T3 Code already running");
+                        return;
+                    }
+                    bool owns;
+                    string url;
+                    lock (_daemonStartLock)
+                    {
+                        owns = _ownsDaemon;
+                        url = _daemonUrl;
+                    }
+                    if (!owns || string.IsNullOrEmpty(url))
+                    {
+                        HandleExternalDaemonActionFallback("/api/t3/launch", "--only-if-not-running");
+                        TrayLog.Event("startup auto-launch invoked via CLI fallback");
+                    }
+                    else
+                    {
+                        var resp = HttpPostJson(url + "/api/t3/launch", "{\"onlyIfNotRunning\":true}", 15000);
+                        var data = GetDict(resp, "data");
+                        string act = GetString(data, "action", "");
+                        TrayLog.Event("startup auto-launch result action=" + act);
+                        if (act == "launched")
+                        {
+                            PushToastToWebView("已随 T3Tools 启动 T3 Code，正在等待自动吸附...");
+                        }
+                    }
+                }
+                catch (WebException wex)
+                {
+                    var errBody = ReadWebExceptionJson(wex);
+                    string errMsg = GetString(errBody, "error", wex.Message);
+                    TrayLog.Event("startup auto-launch skipped: " + errMsg, false);
+                }
+                catch (Exception ex)
+                {
+                    TrayLog.Event("startup auto-launch failed: " + ex.Message, true);
+                }
+                if (!_exiting)
+                {
+                    Thread.Sleep(700);
+                    PollStatusAsync();
+                }
+            });
+        }
+
         private void FocusOrLaunchT3Code()
         {
             if (TryFocusT3CodeWindow())
@@ -3966,7 +4037,7 @@ namespace T3ToolsTray
             });
         }
 
-        private void HandleExternalDaemonActionFallback(string path)
+        private void HandleExternalDaemonActionFallback(string path, string extraArg = "")
         {
             string nodeExe;
             string cliPath = ResolveCliPath(out nodeExe);
@@ -3978,7 +4049,10 @@ namespace T3ToolsTray
             if (cmd == null) return;
 
             Directory.CreateDirectory(_pluginDataDir);
-            var psi = new ProcessStartInfo(nodeExe, string.Format("\"{0}\" {1}", cliPath, cmd));
+            string argLine = string.IsNullOrEmpty(extraArg)
+                ? string.Format("\"{0}\" {1}", cliPath, cmd)
+                : string.Format("\"{0}\" {1} {2}", cliPath, cmd, extraArg);
+            var psi = new ProcessStartInfo(nodeExe, argLine);
             psi.WorkingDirectory = _pluginDataDir;
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
@@ -4803,7 +4877,7 @@ namespace T3ToolsTray
             try
             {
                 string selfExe = Application.ExecutablePath;
-                var launchArgs = new List<string> { "--wait-restart", "--cleanup-updater", "\"" + selfExe + "\"" };
+                var launchArgs = new List<string> { "--wait-restart", "--no-auto-launch-t3", "--cleanup-updater", "\"" + selfExe + "\"" };
                 if (startInTray) launchArgs.Add("--tray");
                 var psi = new ProcessStartInfo();
                 psi.FileName = exePath;
@@ -4934,7 +5008,7 @@ namespace T3ToolsTray
             return false;
         }
 
-        public static bool TryBuildAndLaunchDevSwap(bool startInTray)
+        public static bool TryBuildAndLaunchDevSwap(bool startInTray, bool skipAutoLaunchT3 = false)
         {
             string currentExePath = Application.ExecutablePath;
             string repoRoot = ResolveDevRepoRoot(currentExePath);
@@ -5007,7 +5081,8 @@ namespace T3ToolsTray
 
                 var swapPsi = new ProcessStartInfo();
                 swapPsi.FileName = swapExePath;
-                swapPsi.Arguments = "--dev-swap --target " + QuoteArg(currentExePath) + " --pid " + Process.GetCurrentProcess().Id + (startInTray ? " --tray" : "");
+                swapPsi.Arguments = "--dev-swap --target " + QuoteArg(currentExePath) + " --pid " + Process.GetCurrentProcess().Id +
+                    (startInTray ? " --tray" : "") + (skipAutoLaunchT3 ? " --no-auto-launch-t3" : "");
                 swapPsi.UseShellExecute = false;
                 swapPsi.CreateNoWindow = true;
                 Process.Start(swapPsi);
@@ -5026,6 +5101,7 @@ namespace T3ToolsTray
             string targetExe = "";
             int oldPid = 0;
             bool startInTray = false;
+            bool skipAutoLaunchT3 = false;
             if (args != null)
             {
                 for (int i = 0; i < args.Length; i++)
@@ -5034,6 +5110,7 @@ namespace T3ToolsTray
                     if (string.Equals(a, "--target", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) targetExe = args[++i];
                     else if (string.Equals(a, "--pid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) int.TryParse(args[++i], out oldPid);
                     else if (string.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase)) startInTray = true;
+                    else if (string.Equals(a, "--no-auto-launch-t3", StringComparison.OrdinalIgnoreCase)) skipAutoLaunchT3 = true;
                 }
             }
             if (string.IsNullOrEmpty(targetExe) ||
@@ -5079,7 +5156,7 @@ namespace T3ToolsTray
 
                 var launchPsi = new ProcessStartInfo();
                 launchPsi.FileName = targetExe;
-                launchPsi.Arguments = (startInTray ? "--tray " : "") + "--wait-restart --skip-dev-rebuild --cleanup-updater " + QuoteArg(selfExe);
+                launchPsi.Arguments = (startInTray ? "--tray " : "") + (skipAutoLaunchT3 ? "--no-auto-launch-t3 " : "") + "--wait-restart --skip-dev-rebuild --cleanup-updater " + QuoteArg(selfExe);
                 launchPsi.WorkingDirectory = Path.GetDirectoryName(targetExe);
                 launchPsi.UseShellExecute = false;
                 Process.Start(launchPsi);
@@ -5130,6 +5207,7 @@ namespace T3ToolsTray
             bool requestQuit = false;
             bool waitRestart = false;
             bool skipDevRebuild = false;
+            bool skipAutoLaunchT3 = false;
             if (args != null)
             {
                 for (int i = 0; i < args.Length; i++)
@@ -5139,6 +5217,7 @@ namespace T3ToolsTray
                     if (a == "--quit" || a == "--stop" || a == "--exit") requestQuit = true;
                     if (a == "--wait-restart") waitRestart = true;
                     if (a == "--skip-dev-rebuild") skipDevRebuild = true;
+                    if (a == "--no-auto-launch-t3" || a == "--no-launch-t3") skipAutoLaunchT3 = true;
                 }
             }
 
@@ -5179,7 +5258,7 @@ namespace T3ToolsTray
                     }
                 }
 
-                if (!skipDevRebuild && DevAutoRebuild.TryBuildAndLaunchDevSwap(startInTray))
+                if (!skipDevRebuild && DevAutoRebuild.TryBuildAndLaunchDevSwap(startInTray, skipAutoLaunchT3))
                 {
                     return;
                 }
@@ -5188,12 +5267,12 @@ namespace T3ToolsTray
                 NativeAppUpdater.RecoverInterruptedTransactionIfNeeded(Path.GetDirectoryName(Application.ExecutablePath));
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new T3ToolsTrayForm(startInTray, wakeEvent, quitEvent));
+                Application.Run(new T3ToolsTrayForm(startInTray, skipAutoLaunchT3, wakeEvent, quitEvent));
             }
 
             if (RestartRequested)
             {
-                if (DevAutoRebuild.TryBuildAndLaunchDevSwap(RestartStartInTray))
+                if (DevAutoRebuild.TryBuildAndLaunchDevSwap(RestartStartInTray, true))
                 {
                     return;
                 }
@@ -5201,7 +5280,7 @@ namespace T3ToolsTray
                 {
                     var psi = new ProcessStartInfo();
                     psi.FileName = Application.ExecutablePath;
-                    psi.Arguments = RestartStartInTray ? "--tray --wait-restart" : "--wait-restart";
+                    psi.Arguments = RestartStartInTray ? "--tray --wait-restart --no-auto-launch-t3" : "--wait-restart --no-auto-launch-t3";
                     psi.UseShellExecute = false;
                     Process.Start(psi);
                 }

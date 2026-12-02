@@ -17,6 +17,7 @@ import {
   resolveT3ExecutableInfo
 } from '../src/host/windows-launcher.mjs';
 import { startDaemon, probeRunningDaemon } from '../src/host/daemon.mjs';
+import { DEFAULT_SETTINGS, createSettingsStore, sanitizeSettingsPatch } from '../src/core/settings.mjs';
 import { isT3CodePageTarget, createCdpHost, CDP_BRIDGE_BINDING } from '../src/host/cdp-host.mjs';
 
 test('Windows launcher debug arg helpers & target verification', () => {
@@ -647,8 +648,34 @@ test('POST /api/t3/launch handles cold start, dedup concurrency, running without
       const jNeeds = await rNeeds.json();
       assert.equal(jNeeds.code, 'needs_restart');
 
-      // Running WITH debug flag focuses existing window instead of spawning a second instance
+      // Startup auto-launch (onlyIfNotRunning=true) skips cleanly without error or focus when T3 Code is already running
+      const rAutoNoDebug = await fetch(`${daemon.url}/api/t3/launch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-T3Tools-Token': customToken },
+        body: JSON.stringify({ onlyIfNotRunning: true })
+      });
+      assert.equal(rAutoNoDebug.status, 200);
+      const jAutoNoDebug = await rAutoNoDebug.json();
+      assert.equal(jAutoNoDebug.data.action, 'already_running');
+      assert.equal(jAutoNoDebug.data.hasDebugFlag, false);
+      assert.equal(launchCount, 1);
+      assert.equal(focusCount, 0);
+
+      // Running WITH debug flag: onlyIfNotRunning=true returns already_running without stealing focus
       procState = { ok: true, running: true, hasDebugFlag: true, mainPid: 9001, exePath: customExe };
+      const rAutoWithDebug = await fetch(`${daemon.url}/api/t3/launch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-T3Tools-Token': customToken },
+        body: JSON.stringify({ onlyIfNotRunning: true })
+      });
+      assert.equal(rAutoWithDebug.status, 200);
+      const jAutoWithDebug = await rAutoWithDebug.json();
+      assert.equal(jAutoWithDebug.data.action, 'already_running');
+      assert.equal(jAutoWithDebug.data.hasDebugFlag, true);
+      assert.equal(focusCount, 0);
+      assert.equal(launchCount, 1);
+
+      // Running WITH debug flag focuses existing window instead of spawning a second instance
       const rFocus = await fetch(`${daemon.url}/api/t3/launch`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-T3Tools-Token': customToken },
@@ -662,6 +689,54 @@ test('POST /api/t3/launch handles cold start, dedup concurrency, running without
     }
   } finally {
     launchGate.resolve();
+    await daemon?.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('launchT3OnStartup setting defaults to true, validates booleans, and persists; onlyIfNotRunning falls back to checkT3Running on probe error', async () => {
+  assert.equal(DEFAULT_SETTINGS.launchT3OnStartup, true);
+  assert.deepEqual(sanitizeSettingsPatch({ launchT3OnStartup: false }), { launchT3OnStartup: false });
+  assert.deepEqual(sanitizeSettingsPatch({ launchT3OnStartup: true }), { launchT3OnStartup: true });
+  assert.throws(() => sanitizeSettingsPatch({ launchT3OnStartup: 'yes' }), /布尔值/);
+
+  const dir = mkdtempSync(join(tmpdir(), 't3tools-startup-launch-'));
+  let daemon;
+  let launchCount = 0;
+  let fallbackRunning = true;
+  try {
+    const store = createSettingsStore(join(dir, 'settings.json'));
+    assert.equal(store.get().launchT3OnStartup, true);
+    store.update({ launchT3OnStartup: false });
+    assert.equal(store.get().launchT3OnStartup, false);
+
+    daemon = await startDaemon({
+      pathOverrides: { t3Root: join(dir, '.t3'), codexSessionsDir: join(dir, '.codex'), pluginDataDir: dir, home: dir, appData: dir, localAppData: dir, t3InstallDir: join(dir, 'none') },
+      portOverride: 0,
+      enableCdp: false,
+      enableRemoteUpdateCheck: false,
+      enableAppUpdateCheck: false,
+      checkT3Running: () => fallbackRunning,
+      inspectT3ProcessImpl: async () => ({ ok: false, running: false, hasDebugFlag: false }),
+      launchT3Impl: async () => {
+        launchCount++;
+        return { ok: true, exe: join(dir, 'T3 Code.exe'), pid: 4242, args: ['--remote-debugging-port=0'] };
+      }
+    });
+
+    if (process.platform === 'win32') {
+      const skipped = await daemon.launchT3({ onlyIfNotRunning: true });
+      assert.equal(skipped.ok, true);
+      assert.equal(skipped.action, 'already_running');
+      assert.equal(launchCount, 0);
+
+      fallbackRunning = false;
+      const started = await daemon.launchT3({ onlyIfNotRunning: true });
+      assert.equal(started.ok, true);
+      assert.equal(started.action, 'launched');
+      assert.equal(launchCount, 1);
+    }
+  } finally {
     await daemon?.stop();
     rmSync(dir, { recursive: true, force: true });
   }

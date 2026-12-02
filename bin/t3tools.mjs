@@ -13,6 +13,7 @@ import {
   patchT3ShortcutsDebugArg,
   restoreT3Launchers,
   findT3Executable,
+  isT3ProcessRunning,
   launchT3WithDebugPort,
   relaunchT3WithDebugPort,
   inspectT3ProcessState,
@@ -43,8 +44,10 @@ async function cmdStart() {
   const portOverride = portRaw ? Number(portRaw) : null;
   const enableCdp = !args.includes('--no-cdp');
   const autoPatchLauncher = args.includes('--patch-launcher');
-  const autoPatchDebugArg = args.includes('--patch-debug-arg') || args.includes('--tray-host');
+  const isTrayHost = args.includes('--tray-host');
+  const autoPatchDebugArg = args.includes('--patch-debug-arg') || isTrayHost;
   const autoExitWhenT3Gone = args.includes('--auto-exit');
+  const skipAutoLaunchT3 = args.includes('--no-launch-t3') || isTrayHost || autoExitWhenT3Gone;
 
   function exitAfterFlush(code) {
     const deadline = setTimeout(() => process.exit(code), 100);
@@ -84,6 +87,17 @@ async function cmdStart() {
   if (autoExitWhenT3Gone) {
     console.log('  - 联动生命周期: 已启用（T3 Code 关闭后自动退出，零常驻）');
   }
+  if (!skipAutoLaunchT3 && daemon.ctx.settings.get()?.launchT3OnStartup !== false) {
+    daemon.launchT3({ onlyIfNotRunning: true }).then(res => {
+      if (res?.action === 'launched') {
+        console.log(`  - 随启 T3 Code: 已以吸附模式启动 (PID ${res.pid || '-'})`);
+      } else if (res?.action === 'already_running') {
+        console.log('  - 随启 T3 Code: T3 Code 已在运行，跳过重复启动');
+      } else if (res?.ok === false && res?.error) {
+        console.log(`  - 随启 T3 Code: ${res.error}`);
+      }
+    }).catch(() => {});
+  }
 
   let shuttingDown = false;
   const shutdown = async signal => {
@@ -104,7 +118,9 @@ async function cmdStart() {
  */
 async function cmdLaunch() {
   const paths = resolvePaths();
-  const extraArgs = args.slice(1);
+  const rawArgs = args.slice(1);
+  const onlyIfNotRunning = rawArgs.includes('--only-if-not-running');
+  const extraArgs = rawArgs.filter(a => a !== '--only-if-not-running');
 
   const existing = await probeRunningDaemon(paths.runtimeFilePath);
   if (!existing) {
@@ -123,6 +139,13 @@ async function cmdLaunch() {
       child.unref();
     } finally {
       for (const fd of logFds) closeSync(fd);
+    }
+  }
+
+  if (onlyIfNotRunning && process.platform === 'win32') {
+    const proc = inspectT3ProcessState();
+    if ((proc && proc.ok !== false && proc.running) || ((!proc || proc.ok === false) && isT3ProcessRunning())) {
+      return;
     }
   }
 

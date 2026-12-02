@@ -11,12 +11,12 @@ import {
 } from '../core/protobuf.mjs';
 import { antigravityInstanceHash } from '../core/paths.mjs';
 import { normalizeModelIdentity } from '../core/pricing.mjs';
-import { computeTurnCacheHit, summarizeThreadUsageMetrics } from '../analytics/usage-metrics.mjs';
+import { computeTurnCacheHit, summarizeSessionStats, summarizeThreadUsageMetrics } from '../analytics/usage-metrics.mjs';
 import { isUserCanceledError } from '../analytics/error-alerts.mjs';
 
 export { isUserCanceledError };
 
-const ANTIGRAVITY_PARSE_VERSION = 'v3';
+const ANTIGRAVITY_PARSE_VERSION = 'v4';
 
 function dbStamp(dbPath) {
   return ANTIGRAVITY_PARSE_VERSION + '|' + [dbPath, `${dbPath}-wal`].map(p => {
@@ -111,6 +111,20 @@ export function decodeAntigravityGeneration(bytes) {
       })
     : [];
 
+  const retryAttempts = (chat.get(17) || []).map(b => {
+    const entry = decodeFields(b);
+    const errorText = stringField(entry, 3);
+    const backoffRaw = firstField(entry, 7);
+    let backoffMs = null;
+    if (backoffRaw instanceof Uint8Array) {
+      try {
+        const ms = durationOrTimestampMs(backoffRaw);
+        if (Number.isFinite(ms) && ms >= 0) backoffMs = ms;
+      } catch {}
+    }
+    return { errorText, backoffMs };
+  });
+
   return {
     executionId: stringField(generation, 4),
     error: stringField(generation, 5),
@@ -128,13 +142,67 @@ export function decodeAntigravityGeneration(bytes) {
     responseTokens,
     requestId,
     retries: Number(firstField(chat, 14, 0)) || 0,
-    retryErrors: (chat.get(17) || []).map(b => stringField(decodeFields(b), 3)).filter(Boolean),
+    retryAttempts,
+    retryErrors: retryAttempts.map(a => a.errorText).filter(Boolean),
     ttftMs: durationOrTimestampMs(firstField(chat, 11)),
     streamingMs: durationOrTimestampMs(firstField(chat, 12)),
     context: maxTokens > 0
       ? { usedTokens: estUsedTokens, maxTokens, categories }
       : null
   };
+}
+
+const MAX_REASONABLE_RETRY_DELAY_MS = 24 * 60 * 60 * 1000;
+
+export function computeAntigravityRetryDelayMs(g, stepTimes, effectiveRetries) {
+  if (!effectiveRetries || effectiveRetries <= 0) return null;
+  const failedAttempts = (g.retryAttempts || []).filter(a => a.errorText).slice(0, effectiveRetries);
+  const retryBackoffMs = failedAttempts.reduce(
+    (sum, a) => sum + (Number.isFinite(a.backoffMs) && a.backoffMs > 0 ? a.backoffMs : 0),
+    0
+  );
+
+  const firstGenStep = g.stepIndices?.length ? Math.min(...g.stepIndices) : null;
+  let anchor = Number.isInteger(g.lastStepIndex)
+    ? g.lastStepIndex
+    : (firstGenStep != null ? firstGenStep - 1 : null);
+  let errSteps = 0;
+  let firstErrStepIdx = null;
+  while (anchor != null && errSteps < effectiveRetries && stepTimes?.get(anchor)?.stepType === 17) {
+    firstErrStepIdx = anchor;
+    errSteps++;
+    anchor--;
+  }
+  const prevStepIdx = anchor != null && anchor >= 0 ? anchor : null;
+
+  const targetStartMs = firstGenStep != null
+    ? pickStepTimestampMs(stepTimes?.get(firstGenStep), { preferEnd: false })
+    : null;
+  const firstErrStartMs = firstErrStepIdx != null
+    ? pickStepTimestampMs(stepTimes?.get(firstErrStepIdx), { preferEnd: false })
+    : null;
+  const prevStepEndMs = prevStepIdx != null
+    ? pickStepTimestampMs(stepTimes?.get(prevStepIdx), { preferEnd: true })
+    : null;
+
+  if (
+    targetStartMs != null &&
+    prevStepEndMs != null &&
+    (firstErrStartMs == null || prevStepEndMs <= firstErrStartMs) &&
+    targetStartMs >= prevStepEndMs &&
+    (targetStartMs - prevStepEndMs) <= MAX_REASONABLE_RETRY_DELAY_MS
+  ) {
+    return Math.round(Math.max(targetStartMs - prevStepEndMs, retryBackoffMs));
+  }
+  if (
+    targetStartMs != null &&
+    firstErrStartMs != null &&
+    targetStartMs >= firstErrStartMs &&
+    (targetStartMs - firstErrStartMs) <= MAX_REASONABLE_RETRY_DELAY_MS
+  ) {
+    return Math.round(Math.max(targetStartMs - firstErrStartMs, retryBackoffMs));
+  }
+  return retryBackoffMs > 0 ? Math.round(retryBackoffMs) : null;
 }
 
 const decodedDbCache = new Map();
@@ -280,6 +348,7 @@ export function readAntigravityConversationDb(dbPath) {
         try {
           const f = decodeFields(row.metadata);
           stepTimes.set(row.idx, {
+            stepType: cols.has('step_type') ? row.step_type : null,
             createdMs: durationOrTimestampMs(firstField(f, 1)),
             viewableMs: durationOrTimestampMs(firstField(f, 6)),
             finishedMs: durationOrTimestampMs(firstField(f, 7)),
@@ -493,6 +562,7 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
           const retries = g.error
             ? Math.max(g.retries, Math.max(0, g.retryErrors.length - 1))
             : Math.max(g.retries, g.retryErrors.length);
+          const retryDelayMs = computeAntigravityRetryDelayMs(g, parsed.stepTimes, retries);
 
           rows.push({
             id: g.requestId || `agy:${inst.accountId}:${nativeSessionId}:${g.index}`,
@@ -526,6 +596,7 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
             status,
             outcomeKnown,
             retries,
+            retryDelayMs,
             errorCode: canceledByUser ? 'canceled' : classifyErrorCode(primaryError),
             errorText: primaryError.slice(0, 1000),
             compactionBefore
@@ -579,25 +650,61 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
       : (latest.ttftMs ?? latest.streamingMs ?? null);
     const speed = computeAntigravityTps(latest);
 
+    const compactSteps = parsed.compactionStepIndices.slice().sort((a, b) => a - b);
+    let lastCheckedMinStep = -1;
     const normalizedGens = parsed.generations.map(g => {
+      const norm = normalizeModelIdentity(g.modelRaw);
+      const minStep = g.stepIndices.length ? Math.min(...g.stepIndices) : lastCheckedMinStep + 1;
+      const compactionBefore = compactSteps.some(cs => cs > lastCheckedMinStep && cs <= minStep);
+      lastCheckedMinStep = Math.max(lastCheckedMinStep, minStep);
       const gDurationMs = g.ttftMs != null && g.streamingMs != null
         ? g.ttftMs + g.streamingMs
         : (g.ttftMs ?? g.streamingMs ?? null);
+      const gSpeed = computeAntigravityTps(g);
+      const gCost = pricing
+        ? pricing.estimateRequestCost({
+            modelId: norm.id,
+            model: g.modelRaw,
+            inputTokens: g.inputTokens,
+            cacheReadTokens: g.cacheReadTokens,
+            cacheWriteTokens: 0,
+            outputTokens: g.outputTokens
+          })
+        : { costUsd: null, savedUsd: null };
+      const gTimes = g.stepIndices.map(i => parsed.stepTimes.get(i)).filter(Boolean);
+      const gTsCandidates = gTimes.map(t => pickStepTimestampMs(t, { preferEnd: false })).filter(Number.isFinite);
+      const timestampMs = gTsCandidates.length
+        ? Math.min(...gTsCandidates)
+        : (Number.isInteger(g.lastStepIndex) ? pickStepTimestampMs(parsed.stepTimes.get(g.lastStepIndex), { preferEnd: true }) : null);
       return {
         executionId: g.executionId,
+        accountId,
+        modelId: norm.id,
+        modelRaw: g.modelRaw || norm.displayName,
+        timestampMs,
         status: g.error ? (isUserCanceledError(g.error) ? 'canceled' : 'error') : 'success',
         inputTokens: g.inputTokens,
         cacheReadTokens: g.cacheReadTokens,
         cacheWriteTokens: 0,
         outputTokens: g.outputTokens,
+        thinkingTokens: g.thinkingTokens,
+        costUsd: gCost.costUsd,
+        savedUsd: gCost.savedUsd,
         ttftMs: g.ttftMs,
         streamingMs: g.streamingMs,
-        durationMs: gDurationMs
+        durationMs: gDurationMs,
+        tps: gSpeed.tps,
+        tpsKind: gSpeed.tpsKind,
+        compactionBefore
       };
     });
     const turnCacheHit = computeTurnCacheHit(normalizedGens);
     const cacheHitPercent = turnCacheHit ?? latestCacheHitPercent;
     const usageSummary = summarizeThreadUsageMetrics(normalizedGens.slice().reverse());
+    const sessionStats = summarizeSessionStats(normalizedGens, {
+      stepCount: parsed.stepTimes.size > 0 ? parsed.stepTimes.size : null,
+      latestCacheHitPercent: cacheHitPercent
+    });
 
     const times = latest.stepIndices.map(i => parsed.stepTimes.get(i)).filter(Boolean);
     const lastTsCandidates = times.map(t => t.completedMs ?? t.finishedMs ?? t.createdMs).filter(Number.isFinite);
@@ -635,7 +742,8 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
       tpsKind: resolvedTpsKind,
       tpsEstimated: resolvedTpsEstimated,
       lastRequestAtMs,
-      cacheWindowMs: 300000
+      cacheWindowMs: sessionStats.cacheWindowMs || 300000,
+      sessionStats
     };
   }
 

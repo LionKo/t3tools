@@ -63,7 +63,15 @@ test('pairing, literal address restrictions and receive-side allowlist', () => {
   assert.deepEqual(protocol.decodePairingCode(code), pair);
   for (const invalid of [code + '!', code.slice(0, -6), 't3bridge://v2/', null])
     assert.throws(() => protocol.decodePairingCode(invalid));
-  for (const id of ['../foo', 'a%5c', 'a/b', 'a\n', null]) assert.equal(protocol.isValidThreadId(id), false);
+  for (const id of ['../foo', 'a%5c', 'a/b', 'a\n', 'a..b', 'a%2fb', null]) assert.equal(protocol.isValidThreadId(id), false);
+  for (const id of [
+    'same',
+    '5b18183f-32d6-4b4b-ad0a-c72c9197b311',
+    'thread:subagent:634a8ee92aa62147',
+    'thread:delegated-task:command%3Amcp%3Af0c0714e-6542-4c87-b90e-c5591a887666%3Adelegate-task%3Aimplement-t3tools-reliability-fixes-1'
+  ]) {
+    assert.equal(protocol.isValidThreadId(id), true);
+  }
   for (const url of [
     'http://169.254.169.254',
     'http://[::ffff:a9fe:a9fe]',
@@ -441,7 +449,7 @@ test('outbound DNS pinning, single flight, deadlines, blocked ports and config i
       return answer;
     },
     setTimeout: (fn, delay) => {
-      assert.equal(delay, 4000);
+      assert.equal(delay, 7000);
       pending = fn;
       return 1;
     },
@@ -888,16 +896,18 @@ test('transient 503 fast-retry and stale-grace prevent brief TPS/panel drops wit
   assert.equal(recovered.remote.status, 'connected');
   assert.equal(recovered.context.tps, 160);
 
-  // Verify 2 grace misses followed by 3rd miss -> offline
+  // Verify 4 grace misses followed by 5th miss -> offline
   mode = '503-always';
+  for (let i = 0; i < 4; i++) {
+    clock += 1000;
+    const grace = await bridge.fetchRemoteLive('remote-knight', 'th-1');
+    assert.equal(grace.remote.status, 'connected');
+    assert.equal(grace.remote.stale, true);
+  }
   clock += 1000;
-  assert.equal((await bridge.fetchRemoteLive('remote-knight', 'th-1')).remote.status, 'connected');
-  clock += 1000;
-  assert.equal((await bridge.fetchRemoteLive('remote-knight', 'th-1')).remote.status, 'connected');
-  clock += 1000;
-  const thirdMiss = await bridge.fetchRemoteLive('remote-knight', 'th-1');
-  assert.equal(thirdMiss.remote.status, 'offline');
-  assert.equal(thirdMiss.context, null);
+  const fifthMiss = await bridge.fetchRemoteLive('remote-knight', 'th-1');
+  assert.equal(fifthMiss.remote.status, 'offline');
+  assert.equal(fifthMiss.context, null);
 
   // 4. Permanent auth failure never serves stale data
   mode = 'ok';
@@ -908,4 +918,150 @@ test('transient 503 fast-retry and stale-grace prevent brief TPS/panel drops wit
   const unauth = await bridge.fetchRemoteLive('remote-knight', 'th-1');
   assert.equal(unauth.remote.status, 'unauthorized');
   assert.equal(unauth.context, null);
+});
+
+test('remote bridge reuses keep-alive connections, gzips large payloads, serves 304 Not Modified, and supports colon thread IDs', async (t) => {
+  const root = directory(t);
+  const srvSettings = createSettingsStore(join(root, 'srv-settings.json'));
+  const cliSettings = createSettingsStore(join(root, 'cli-settings.json'));
+  const srvEnvPath = join(root, 'srv-env');
+  const cliEnvPath = join(root, 'cli-env');
+  writeFileSync(srvEnvPath, 'env-work');
+  writeFileSync(cliEnvPath, 'env-knight');
+
+  const subagentId = 'thread:delegated-task:command%3Amcp%3Af0c0714e-6542-4c87-b90e-c5591a887666%3Adelegate-task%3Afix-1';
+  let clock = 50000;
+  let tpsVal = 152;
+  let serverConnCount = 0;
+  let observedRequests = [];
+
+  const port = await freePort();
+  srvSettings.update({
+    remoteBridge: {
+      server: { enabled: true, bindMode: 'custom', bindHost: '127.0.0.1', port, machineLabel: 'Work' }
+    }
+  });
+
+  const makeLargeSnapshot = () => ({
+    updatedAtMs: clock,
+    thread: {
+      threadId: subagentId,
+      accountId: 'Ultra',
+      title: 'Subagent task',
+      phase: 'completed',
+      phaseLabel: '已完成',
+      unresolved: false,
+      run: { runId: 'r1', ordinal: 1, status: 'completed', startedAtMs: 1000, completedAtMs: 2000, durationMs: 1000 },
+      steps: Array.from({ length: 80 }, (_, i) => ({
+        id: `step-${i}`,
+        ordinal: i + 1,
+        type: 'reasoning',
+        status: 'completed',
+        phase: 'thinking',
+        phaseLabel: '思考',
+        title: `Analyzing remote bridge performance step ${i} with detailed context`,
+        durationMs: 120
+      }))
+    },
+    context: {
+      accountId: 'Ultra',
+      providerDriver: 'antigravity',
+      modelId: 'gemini-4-neon',
+      tps: tpsVal,
+      usedTokens: 42000,
+      maxTokens: 512000,
+      usedPercent: 8.2,
+      cacheAgeMs: 5000,
+      cacheRemainingMs: 295000,
+      cacheWindowMs: 300000
+    },
+    quotas: {
+      updatedAtMs: clock,
+      groups: [{ accountId: 'Ultra', displayName: 'Ultra', driver: 'antigravity', windows: [{ windowId: 'w1', remainingPercent: 88, remainingTimeMs: 3600000 }] }]
+    },
+    threadErrors: []
+  });
+
+  const serverBridge = createRemoteBridge({
+    paths: { environmentIdPath: srvEnvPath, remoteBridgeSecretsPath: join(root, 'srv-secrets.json') },
+    settings: srvSettings,
+    engine: {
+      getLocalCommonShell: () => ({}),
+      getExactLocalThreadSnapshot: async (tid) => (tid === subagentId ? makeLargeSnapshot() : { thread: { unresolved: true } })
+    },
+    now: () => clock,
+    createHttpListener: (...args) => {
+      const srv = http.createServer(...args);
+      srv.on('connection', () => { serverConnCount++; });
+      srv.on('request', (req, res) => {
+        const origWriteHead = res.writeHead.bind(res);
+        res.writeHead = (statusCode, headers) => {
+          observedRequests.push({
+            url: req.url,
+            ifNoneMatch: req.headers['if-none-match'] || '',
+            acceptEncoding: req.headers['accept-encoding'] || '',
+            statusCode,
+            contentEncoding: headers?.['Content-Encoding'] || '',
+            etag: headers?.ETag || ''
+          });
+          return origWriteHead(statusCode, headers);
+        };
+      });
+      return srv;
+    }
+  });
+
+  const clientBridge = createRemoteBridge({
+    paths: { environmentIdPath: cliEnvPath, remoteBridgeSecretsPath: join(root, 'cli-secrets.json') },
+    settings: cliSettings,
+    engine: { getLocalCommonShell: () => ({}) },
+    now: () => clock
+  });
+
+  t.after(async () => {
+    await clientBridge.stop();
+    await serverBridge.stop();
+  });
+
+  await serverBridge.configure();
+  const { code } = await serverBridge.manage('getRemoteBridgePairingCode');
+  await clientBridge.manage('upsertRemoteBridgePeer', { code, allowLoopbackTunnel: true, verify: true });
+
+  // 1. First live fetch gets gzipped 200 OK with ETag for colon-containing delegated threadId
+  const first = await clientBridge.fetchRemoteLive('env-work', subagentId);
+  assert.equal(first.remote.status, 'connected');
+  assert.equal(first.context.tps, 152);
+  assert.equal(first.thread.steps.length, 80);
+  assert.equal(first.quotas.groups.length, 1);
+  const live1 = observedRequests.find((r) => r.url.startsWith('/api/remote/live'));
+  assert.equal(live1.statusCode, 200);
+  assert.equal(live1.contentEncoding, 'gzip');
+  assert.ok(live1.etag.startsWith('"'));
+
+  // 2. Second live fetch after cache TTL with unchanged state hits 304 Not Modified over reused Keep-Alive socket
+  clock += 2500;
+  const second = await clientBridge.fetchRemoteLive('env-work', subagentId);
+  assert.equal(second.remote.status, 'connected');
+  assert.equal(second.context.tps, 152);
+  assert.equal(second.context.cacheRemainingMs, 292500);
+  assert.equal(second.quotas.groups[0].windows[0].remainingTimeMs, 3597500);
+  const liveReqs = observedRequests.filter((r) => r.url.startsWith('/api/remote/live'));
+  assert.equal(liveReqs.length, 2);
+  assert.equal(liveReqs[1].statusCode, 304);
+  assert.equal(liveReqs[1].ifNoneMatch, live1.etag);
+
+  // 3. When remote metrics change, ETag changes and server returns fresh gzipped 200 OK over the same socket
+  clock += 2500;
+  tpsVal = 178;
+  const third = await clientBridge.fetchRemoteLive('env-work', subagentId);
+  assert.equal(third.remote.status, 'connected');
+  assert.equal(third.context.tps, 178);
+  const liveReqs3 = observedRequests.filter((r) => r.url.startsWith('/api/remote/live'));
+  assert.equal(liveReqs3.length, 3);
+  assert.equal(liveReqs3[2].statusCode, 200);
+  assert.equal(liveReqs3[2].contentEncoding, 'gzip');
+  assert.notEqual(liveReqs3[2].etag, live1.etag);
+
+  // Keep-alive reused the TCP connection across /info + 3x /live polls (at most 2 connections: verify + peer live)
+  assert.ok(serverConnCount <= 2, `Expected keep-alive socket reuse (<= 2 connections), got ${serverConnCount}`);
 });

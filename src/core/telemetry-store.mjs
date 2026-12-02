@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 
-export const TELEMETRY_SCHEMA_VERSION = 4;
+export const TELEMETRY_SCHEMA_VERSION = 5;
 const MAX_SAFE_SQL_INT = Number.MAX_SAFE_INTEGER;
 const MIN_SAFE_SQL_INT = -Number.MAX_SAFE_INTEGER;
 const WORKER_REMOTE_REPLACE_THRESHOLD = 5000;
@@ -66,7 +66,7 @@ try {
       input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, thinking_tokens,
       context_used_tokens, context_max_tokens, ttft_ms, streaming_ms, duration_ms,
       tps, tps_kind, tps_estimated, cost_usd, saved_usd, status, outcome_known,
-      retries, error_code, error_text, compaction_before
+      retries, retry_delay_ms, error_code, error_text, compaction_before
     ) VALUES (
       ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?,
@@ -74,7 +74,7 @@ try {
       ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?, ?, ?,
-      ?, ?, ?, ?
+      ?, ?, ?, ?, ?
     )
     ON CONFLICT(id) DO UPDATE SET
       dedupe_key = CASE WHEN excluded.is_remote = 1 THEN excluded.dedupe_key ELSE COALESCE(excluded.dedupe_key, requests.dedupe_key) END,
@@ -115,6 +115,7 @@ try {
       status = excluded.status,
       outcome_known = excluded.outcome_known,
       retries = excluded.retries,
+      retry_delay_ms = CASE WHEN excluded.is_remote = 1 THEN excluded.retry_delay_ms ELSE COALESCE(excluded.retry_delay_ms, requests.retry_delay_ms) END,
       error_code = excluded.error_code,
       error_text = excluded.error_text,
       compaction_before = excluded.compaction_before
@@ -212,6 +213,7 @@ try {
           r.status || 'success',
           r.outcomeKnown === false ? 0 : 1,
           clamp(r.retries || 0),
+          r.retryDelayMs != null ? clamp(r.retryDelayMs, null) : null,
           r.errorCode || '',
           r.errorText || '',
           r.compactionBefore ? 1 : 0
@@ -306,14 +308,15 @@ function initializeStore(db, dbPath = '') {
   const curSchemaRow = db.prepare("SELECT value FROM store_meta WHERE key = 'schema_version'").get();
   const curSchemaVersion = curSchemaRow ? Number(curSchemaRow.value) : 0;
   if (curSchemaVersion > TELEMETRY_SCHEMA_VERSION) throw new Error('Unsupported newer telemetry schema');
-  if (curSchemaVersion === 3) {
-    // Lossless in-place migration v3 -> v4: preserve indexed local requests & source_files
+  if (curSchemaVersion === 3 || curSchemaVersion === 4) {
+    // Lossless in-place migration v3/v4 -> v5: preserve indexed local requests & source_files
     // so upgrading never forces a 30s+ full rescan on startup.
     const existingCols = new Set(db.prepare('PRAGMA table_info(requests)').all().map(c => c.name));
     if (existingCols.size > 0) {
       if (!existingCols.has('machine_id')) db.exec("ALTER TABLE requests ADD COLUMN machine_id TEXT NOT NULL DEFAULT 'local'");
       if (!existingCols.has('machine_label')) db.exec("ALTER TABLE requests ADD COLUMN machine_label TEXT NOT NULL DEFAULT ''");
       if (!existingCols.has('is_remote')) db.exec('ALTER TABLE requests ADD COLUMN is_remote INTEGER NOT NULL DEFAULT 0');
+      if (!existingCols.has('retry_delay_ms')) db.exec('ALTER TABLE requests ADD COLUMN retry_delay_ms INTEGER');
     }
     db.prepare("INSERT INTO store_meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(String(TELEMETRY_SCHEMA_VERSION));
@@ -370,6 +373,7 @@ function initializeStore(db, dbPath = '') {
       status TEXT NOT NULL,
       outcome_known INTEGER NOT NULL DEFAULT 1,
       retries INTEGER NOT NULL DEFAULT 0,
+      retry_delay_ms INTEGER,
       error_code TEXT,
       error_text TEXT,
       compaction_before INTEGER NOT NULL DEFAULT 0
@@ -504,7 +508,7 @@ function initializeStore(db, dbPath = '') {
       input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, thinking_tokens,
       context_used_tokens, context_max_tokens, ttft_ms, streaming_ms, duration_ms,
       tps, tps_kind, tps_estimated, cost_usd, saved_usd, status, outcome_known,
-      retries, error_code, error_text, compaction_before
+      retries, retry_delay_ms, error_code, error_text, compaction_before
     ) VALUES (
       ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?,
@@ -512,7 +516,7 @@ function initializeStore(db, dbPath = '') {
       ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?, ?, ?,
-      ?, ?, ?, ?
+      ?, ?, ?, ?, ?
     )
     ON CONFLICT(id) DO UPDATE SET
       dedupe_key = CASE WHEN excluded.is_remote = 1 THEN excluded.dedupe_key ELSE COALESCE(excluded.dedupe_key, requests.dedupe_key) END,
@@ -554,6 +558,7 @@ function initializeStore(db, dbPath = '') {
       status = excluded.status,
       outcome_known = excluded.outcome_known,
       retries = excluded.retries,
+      retry_delay_ms = CASE WHEN excluded.is_remote = 1 THEN excluded.retry_delay_ms ELSE COALESCE(excluded.retry_delay_ms, requests.retry_delay_ms) END,
       error_code = excluded.error_code,
       error_text = excluded.error_text,
       compaction_before = excluded.compaction_before
@@ -636,7 +641,7 @@ function initializeStore(db, dbPath = '') {
     input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, thinking_tokens,
     context_used_tokens, context_max_tokens, ttft_ms, streaming_ms, duration_ms,
     tps, tps_kind, tps_estimated, cost_usd, saved_usd, status, outcome_known,
-    retries, error_code, error_text, compaction_before
+    retries, retry_delay_ms, error_code, error_text, compaction_before
   `;
   const allRequestsStmt = db.prepare(`SELECT ${SAFE_ROW_COLUMNS} FROM requests ORDER BY timestamp_ms DESC`);
   const localRequestsStmt = db.prepare(`SELECT ${SAFE_ROW_COLUMNS} FROM requests WHERE is_remote = 0 ORDER BY timestamp_ms ASC, id ASC`);
@@ -826,6 +831,7 @@ function initializeStore(db, dbPath = '') {
           r.status || 'success',
           r.outcomeKnown === false ? 0 : 1,
           sanitizeSafeInt(r.retries || 0),
+          r.retryDelayMs != null ? sanitizeSafeInt(r.retryDelayMs, null) : null,
           r.errorCode || '',
           r.errorText || '',
           r.compactionBefore ? 1 : 0
@@ -989,6 +995,7 @@ function initializeStore(db, dbPath = '') {
             r.status || 'success',
             r.outcomeKnown === false ? 0 : 1,
             sanitizeSafeInt(r.retries || 0),
+            r.retryDelayMs != null ? sanitizeSafeInt(r.retryDelayMs, null) : null,
             r.errorCode || '',
             r.errorText || '',
             r.compactionBefore ? 1 : 0
@@ -1521,6 +1528,7 @@ function initializeStore(db, dbPath = '') {
       status: row.status,
       outcomeKnown: row.outcome_known !== 0,
       retries: row.retries || 0,
+      retryDelayMs: row.retry_delay_ms ?? null,
       errorCode: row.error_code || '',
       errorText: row.error_text || '',
       compactionBefore: Boolean(row.compaction_before)
@@ -1624,7 +1632,7 @@ function initializeStore(db, dbPath = '') {
   }
 
   function listRecentRequestsForThread(threadId, nativeSessionIds = [], limit = 24) {
-    const cap = Math.max(1, Math.min(100, Number(limit) || 24));
+    const cap = Math.max(1, Math.min(500, Number(limit) || 24));
     const byId = new Map();
     if (threadId) {
       for (const row of recentByThreadStmt.all(threadId, cap)) {

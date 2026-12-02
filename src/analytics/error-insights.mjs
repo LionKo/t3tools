@@ -21,6 +21,7 @@ export function buildErrorInsights(rows, range, query = {}, models = [], ackTsMs
   const sessions = new Map(), days = new Map(), hours = new Map(), successes = new Map();
   const recentErrors = [], byCode = Object.create(null), byCodeRecovered = Object.create(null);
   let totalErrors = 0, totalRetried = 0, totalRetriedRecovered = 0;
+  let totalRetryDelayMs = 0, maxRetryDelayMs = null, severeRetryCount = 0, criticalRetryCount = 0;
   let unreadCount = 0, unreadRecoveredCount = 0, resolvedCount = 0;
 
   const includeRetried = ![false, 'false', '0'].includes(query.includeRetried);
@@ -67,7 +68,16 @@ export function buildErrorInsights(rows, range, query = {}, models = [], ackTsMs
       byCodeRecovered[code] = (byCodeRecovered[code] || 0) + 1;
       if (!resolved) unreadRecoveredCount++;
     }
-    if ((r.retries || 0) > 0) totalRetried++;
+    const retryDelayMs = Number.isFinite(Number(r.retryDelayMs)) && Number(r.retryDelayMs) >= 0 ? Number(r.retryDelayMs) : null;
+    if ((r.retries || 0) > 0) {
+      totalRetried++;
+      if (retryDelayMs != null) {
+        totalRetryDelayMs += retryDelayMs;
+        if (maxRetryDelayMs == null || retryDelayMs > maxRetryDelayMs) maxRetryDelayMs = retryDelayMs;
+        if (retryDelayMs >= 60000) severeRetryCount++;
+        if (retryDelayMs >= 600000) criticalRetryCount++;
+      }
+    }
 
     const hr = String(new Date(r.timestampMs).getHours()).padStart(2, '0');
     const hourBucket = hours.get(hr) || { hour: hr, label: `${hr}:00`, total: 0, failed: 0, recovered: 0, byCode: Object.create(null) };
@@ -94,6 +104,9 @@ export function buildErrorInsights(rows, range, query = {}, models = [], ackTsMs
       incidentCount: 0,
       unresolvedCount: 0,
       retryCount: 0,
+      totalRetryDelayMs: 0,
+      maxRetryDelayMs: null,
+      latestRetryDelayMs: null,
       lastErrorAtMs: r.timestampMs,
       latestErrorCode: code,
       latestErrorText: r.errorText,
@@ -112,6 +125,11 @@ export function buildErrorInsights(rows, range, query = {}, models = [], ackTsMs
     session.incidentCount++;
     if (!resolved) session.unresolvedCount++;
     session.retryCount += r.retries || 0;
+    if (retryDelayMs != null) {
+      session.totalRetryDelayMs += retryDelayMs;
+      if (session.maxRetryDelayMs == null || retryDelayMs > session.maxRetryDelayMs) session.maxRetryDelayMs = retryDelayMs;
+      if (session.latestRetryDelayMs == null) session.latestRetryDelayMs = retryDelayMs;
+    }
     session.firstErrorAtMs = r.timestampMs;
     session.errorCodes[code] = (session.errorCodes[code] || 0) + 1;
     const cStat = session.errorCodeStats[code] || { total: 0, failed: 0, recovered: 0 };
@@ -140,6 +158,10 @@ export function buildErrorInsights(rows, range, query = {}, models = [], ackTsMs
       totalErrors,
       totalRetried,
       totalRetriedRecovered,
+      totalRetryDelayMs,
+      maxRetryDelayMs,
+      severeRetryCount,
+      criticalRetryCount,
       totalIncidents: totalErrors + totalRetriedRecovered,
       unreadCount,
       unreadRecoveredCount,

@@ -743,3 +743,44 @@ test('standalone fallback HTML includes remote bridge slot, handlers, and valid 
   assert.ok(scriptMatch && scriptMatch[1], 'expected inline script block in fallback HTML');
   assert.doesNotThrow(() => new Function(scriptMatch[1]));
 });
+
+test('injected client resolves remote subagent and delegated-task thread IDs containing colons', async (t) => {
+  const subId = 'thread:subagent:634a8ee92aa62147';
+  const delegatedId = 'thread:delegated-task:command%3Amcp%3Af0c0714e-6542-4c87-b90e-c5591a887666%3Adelegate-task%3Afix-1';
+  const liveTargets = [];
+  const sidebarRow = createNode('DIV', { 'data-thread-item': `${ENV_B}:${subId}`, 'aria-current': 'page' });
+
+  const h = createCdpHarness({
+    hash: `#/${ENV_B}/${encodeURIComponent(subId)}`,
+    sidebarItem: sidebarRow,
+    onRpc: (req) => {
+      if (req.action === 'getLive') {
+        liveTargets.push({ environmentId: req.params.environmentId, threadId: req.params.threadId });
+        return {
+          updatedAtMs: Date.now(),
+          settings: { enabled: true, showComposerBar: true, showOverviewCard: true, pollIntervalMs: 60000 },
+          target: { environmentId: req.params.environmentId, threadId: req.params.threadId },
+          thread: { unresolved: false, threadId: req.params.threadId, accountId: 'Ultra', phase: 'completed', phaseLabel: '已完成', steps: [] },
+          context: { accountId: 'Ultra', tps: 145, ttftMs: 900, cacheHitPercent: 80, usedPercent: 25, usedTokens: 25000, maxTokens: 100000 },
+          quotas: { groups: [{ accountId: 'Ultra', displayName: 'Ultra', windows: [{ remainingPercent: 82 }] }] },
+          remote: { isRemote: true, status: 'connected', environmentId: ENV_B, peerLabel: 'Work' }
+        };
+      }
+      return {};
+    }
+  });
+  t.after(() => h.dispose());
+
+  await delay(30);
+  assert.ok(liveTargets.some(x => x.environmentId === ENV_B && x.threadId === subId));
+  const composerHost = h.mounted.get('t3tools-composer');
+  assert.equal(composerHost.style.display, 'inline-flex');
+  assert.match(composerHost.shadowRoot.children[1].innerHTML, /145/);
+
+  // Switch to a long delegated-task thread ID with %3A encoded colons
+  h.loc.hash = `#/${ENV_B}/${encodeURIComponent(delegatedId)}`;
+  h.win.dispatchEvent(new Event('hashchange'));
+  await delay(30);
+  assert.ok(liveTargets.some(x => x.environmentId === ENV_B && x.threadId === delegatedId));
+  assert.equal(composerHost.style.display, 'inline-flex');
+});

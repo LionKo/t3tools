@@ -318,7 +318,7 @@ test('daemon multi-machine sync endpoints enforce auth and UI hides machine pick
   }
 });
 
-test('schema v3 migrates in-place to v4 preserving local rows and deferInitialSync binds HTTP immediately', async () => {
+test('schema v3 migrates in-place to v5 preserving local rows and deferInitialSync binds HTTP immediately', async () => {
   const root = makeTempDir();
   const dbPath = join(root, 'v3.sqlite');
   const legacyDb = new DatabaseSync(dbPath);
@@ -349,13 +349,14 @@ test('schema v3 migrates in-place to v4 preserving local rows and deferInitialSy
   const store = createTelemetryStore(dbPath);
   let daemon = null;
   try {
-    assert.equal(store.getMeta('schema_version'), '4');
+    assert.equal(store.getMeta('schema_version'), '5');
     assert.equal(store.getSourceStamp('agy:legacy-1'), 'stamp-1');
     const rows = store.listAllRequests();
     assert.equal(rows.length, 1);
     assert.equal(rows[0].id, 'legacy-row-1');
     assert.equal(rows[0].machineId, 'local');
     assert.equal(rows[0].isRemote, false);
+    assert.equal(rows[0].retryDelayMs, null);
 
     daemon = await startDaemon({
       pathOverrides: {

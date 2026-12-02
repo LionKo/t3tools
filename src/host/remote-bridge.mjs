@@ -1,5 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { lookup } from 'node:dns/promises';
 import { networkInterfaces as interfaces, hostname as osHostname } from 'node:os';
 import { isIP } from 'node:net';
@@ -20,10 +21,15 @@ import {
 } from './remote-bridge-protocol.mjs';
 
 const delays = [2000, 5000, 15000, 30000];
-const REQUEST_TIMEOUT_MS = 4000;
+const REQUEST_TIMEOUT_MS = 7000;
 const TRANSIENT_RETRY_DELAY_MS = 150;
-const STALE_GRACE_MS = 10000;
-const MAX_STALE_STREAK = 2;
+const STALE_GRACE_MS = 30000;
+const MAX_STALE_STREAK = 4;
+const MAX_RESPONSE_BYTES = 524288;
+const GZIP_MIN_BYTES = 1024;
+const SERVER_KEEPALIVE_TIMEOUT_MS = 35000;
+const SERVER_HEADERS_TIMEOUT_MS = 8000;
+const SERVER_REQUEST_TIMEOUT_MS = 12000;
 const TRANSIENT_SOCKET_CODES = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNABORTED']);
 const digest = (s) => createHash('sha256').update(s).digest();
 const fail = (status) => {
@@ -33,7 +39,68 @@ const permanent = new Set(['unauthorized', 'identityMismatch', 'incompatible']);
 const validSecret = (s) => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s) && s.length === 64;
 const isTransientError = (err) => Boolean(err && (err.transient === true || TRANSIENT_SOCKET_CODES.has(err.code)));
 const isRetryableError = (err) =>
-  Boolean(err && (err.retryable === true || err.code === 'ECONNRESET' || err.code === 'EPIPE'));
+  Boolean(err && (err.retryable === true || err.reusedSocket === true || err.code === 'ECONNRESET' || err.code === 'EPIPE'));
+
+function computeLivePayloadEtag(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const stableContext = payload.context
+    ? { ...payload.context, cacheAgeMs: null, cacheRemainingMs: null }
+    : null;
+  const stableQuotas = payload.quotas
+    ? {
+        ...payload.quotas,
+        updatedAtMs: null,
+        groups: Array.isArray(payload.quotas.groups)
+          ? payload.quotas.groups.map((g) => ({
+              ...g,
+              windows: Array.isArray(g?.windows)
+                ? g.windows.map((w) => ({ ...w, remainingTimeMs: null }))
+                : []
+            }))
+          : []
+      }
+    : null;
+  const canonical = JSON.stringify({
+    ...payload,
+    updatedAtMs: null,
+    context: stableContext,
+    quotas: stableQuotas
+  });
+  return '"' + createHash('sha256').update(canonical).digest('hex').slice(0, 16) + '"';
+}
+
+function advanceCachedLivePayload(data, elapsedMs) {
+  if (!data || typeof data !== 'object' || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return data;
+  const next = {
+    ...data,
+    updatedAtMs: Number.isFinite(data.updatedAtMs) ? data.updatedAtMs + elapsedMs : data.updatedAtMs
+  };
+  if (data.context && typeof data.context === 'object') {
+    const ctx = { ...data.context };
+    if (Number.isFinite(ctx.cacheAgeMs)) ctx.cacheAgeMs = ctx.cacheAgeMs + elapsedMs;
+    if (Number.isFinite(ctx.cacheRemainingMs)) ctx.cacheRemainingMs = Math.max(0, ctx.cacheRemainingMs - elapsedMs);
+    next.context = ctx;
+  }
+  if (data.quotas && typeof data.quotas === 'object') {
+    next.quotas = {
+      ...data.quotas,
+      updatedAtMs: Number.isFinite(data.quotas.updatedAtMs) ? data.quotas.updatedAtMs + elapsedMs : data.quotas.updatedAtMs,
+      groups: Array.isArray(data.quotas.groups)
+        ? data.quotas.groups.map((g) => ({
+            ...g,
+            windows: Array.isArray(g?.windows)
+              ? g.windows.map((w) =>
+                  Number.isFinite(w?.remainingTimeMs)
+                    ? { ...w, remainingTimeMs: Math.max(0, w.remainingTimeMs - elapsedMs) }
+                    : w
+                )
+              : []
+          }))
+        : []
+    };
+  }
+  return next;
+}
 
 function cleanLabelCandidate(raw) {
   const text = String(raw || '')
@@ -194,9 +261,38 @@ export function createRemoteBridge({
     penalties = new Map(),
     lastGood = new Map(),
     transientStreaks = new Map(),
+    peerAgents = new Map(),
     controllers = new Set(),
     retryTimers = new Set(),
     observedPeerLabels = new Map();
+
+  function getPeerAgent(peerId, url, address, port) {
+    const agentKey = `${peerId}|${url.protocol}|${address}|${port}`;
+    let agent = peerAgents.get(agentKey);
+    if (!agent) {
+      const AgentCtor = url.protocol === 'https:' ? https.Agent : http.Agent;
+      agent = new AgentCtor({
+        keepAlive: true,
+        keepAliveMsecs: 15000,
+        maxSockets: 2,
+        maxFreeSockets: 1,
+        timeout: 30000
+      });
+      peerAgents.set(agentKey, agent);
+    }
+    return agent;
+  }
+
+  function destroyPeerAgents(peerId = null) {
+    for (const [k, agent] of peerAgents.entries()) {
+      if (peerId === null || k.startsWith(`${peerId}|`)) {
+        peerAgents.delete(k);
+        try {
+          agent.destroy();
+        } catch {}
+      }
+    }
+  }
 
   function clearPeerLastGood(peerId) {
     transientStreaks.delete(peerId);
@@ -382,16 +478,33 @@ export function createRemoteBridge({
       reset = now();
     const generation = epoch;
     const listener = createHttpListener(
-      { requestTimeout: 5000, headersTimeout: 5000, maxHeaderSize: 8192 },
+      {
+        requestTimeout: SERVER_REQUEST_TIMEOUT_MS,
+        headersTimeout: SERVER_HEADERS_TIMEOUT_MS,
+        keepAliveTimeout: SERVER_KEEPALIVE_TIMEOUT_MS,
+        maxHeaderSize: 8192
+      },
       async (req, res) => {
-        const send = (n, obj) => {
-          res.writeHead(n, {
+        const send = (n, obj, { etag = '' } = {}) => {
+          const headers = {
             'Content-Type': 'application/json',
             'Cache-Control': 'no-store',
-            'X-Content-Type-Options': 'nosniff',
-            Connection: 'close'
-          });
-          res.end(redactText(JSON.stringify(obj)));
+            'X-Content-Type-Options': 'nosniff'
+          };
+          if (n >= 400) headers.Connection = 'close';
+          if (etag && n === 200) headers.ETag = etag;
+          let bodyBuf = Buffer.from(redactText(JSON.stringify(obj)), 'utf8');
+          if (
+            n === 200 &&
+            bodyBuf.length >= GZIP_MIN_BYTES &&
+            /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))
+          ) {
+            bodyBuf = gzipSync(bodyBuf, { level: 1 });
+            headers['Content-Encoding'] = 'gzip';
+            headers.Vary = 'Accept-Encoding';
+          }
+          res.writeHead(n, headers);
+          res.end(bodyBuf);
         };
         const error = (n, code) => send(n, { ok: false, code, error: code });
         const token = req.headers.authorization?.match(/^Bearer ([0-9a-f]{64})$/)?.[1];
@@ -422,14 +535,22 @@ export function createRemoteBridge({
           const snapshot = await engine.getExactLocalThreadSnapshot(threadId, { allowFallback: false });
           if (generation !== epoch || snapshot.dbUnavailable) return error(503, 'DATA_UNAVAILABLE');
           if (!snapshot.thread || snapshot.thread.unresolved) return error(404, 'THREAD_NOT_FOUND');
-          send(200, {
-            ok: true,
-            data: buildSanitizedRemoteLivePayload(snapshot, {
-              environmentId: env,
-              machineLabel,
-              requestedThreadId: threadId
-            })
+          const payload = buildSanitizedRemoteLivePayload(snapshot, {
+            environmentId: env,
+            machineLabel,
+            requestedThreadId: threadId
           });
+          const etag = computeLivePayloadEtag(payload);
+          if (etag && req.headers['if-none-match'] === etag) {
+            res.writeHead(304, {
+              'Cache-Control': 'no-store',
+              'X-Content-Type-Options': 'nosniff',
+              ETag: etag
+            });
+            res.end();
+            return;
+          }
+          send(200, { ok: true, data: payload }, { etag });
         } catch {
           error(503, 'DATA_UNAVAILABLE');
         } finally {
@@ -437,7 +558,10 @@ export function createRemoteBridge({
         }
       }
     );
-    listener.setTimeout(5000, (socket) => socket.destroy());
+    listener.keepAliveTimeout = SERVER_KEEPALIVE_TIMEOUT_MS;
+    listener.headersTimeout = SERVER_HEADERS_TIMEOUT_MS;
+    listener.requestTimeout = SERVER_REQUEST_TIMEOUT_MS;
+    listener.setTimeout(SERVER_KEEPALIVE_TIMEOUT_MS + 5000, (socket) => socket.destroy());
     listener.maxConnections = 32;
     return listener;
   }
@@ -506,6 +630,7 @@ export function createRemoteBridge({
     timer = null;
     for (const c of controllers) c.abort();
     for (const rt of [...retryTimers]) rt.cancel();
+    destroyPeerAgents();
     cache.clear();
     inflight.clear();
     penalties.clear();
@@ -522,7 +647,7 @@ export function createRemoteBridge({
     await configure();
   }
 
-  async function request(peer, token, path) {
+  async function request(peer, token, path, { etag = '', withMeta = false } = {}) {
     if (!validSecret(token) || stopped) fail('unauthorized');
     const blockedPorts = [getLocalPort(), ...(cfg.server.enabled ? [cfg.server.port] : [])];
     const origin = validateRemoteOrigin(peer.url, { ...peer, blockedPorts });
@@ -546,16 +671,22 @@ export function createRemoteBridge({
         )
           fail('invalidAddress');
         const address = ips[0].address;
+        const headers = {
+          Authorization: 'Bearer ' + token,
+          'Accept-Encoding': 'gzip'
+        };
+        if (etag) headers['If-None-Match'] = etag;
+        const agent = peer?.id ? getPeerAgent(peer.id, url, address, port) : false;
         return new Promise((resolve, reject) => {
           const req = httpRequest(
             url,
             {
-              agent: false,
+              agent,
               signal: c.signal,
               autoSelectFamily: false,
               lookup: (_host, opts, cb) =>
                 opts.all ? cb(null, [{ address, family: isIP(address) }]) : cb(null, address, isIP(address)),
-              headers: { Authorization: 'Bearer ' + token }
+              headers
             },
             (res) => {
               let size = 0;
@@ -563,16 +694,32 @@ export function createRemoteBridge({
               res.on('error', reject);
               res.on('data', (chunk) => {
                 size += chunk.length;
-                if (size > 524288) {
+                if (size > MAX_RESPONSE_BYTES) {
                   req.destroy();
                   reject(new Error('incompatible'));
                 } else chunks.push(chunk);
               });
               res.on('end', () => {
                 if (res.statusCode === 401) return reject(new Error('unauthorized'));
+                if (res.statusCode === 304) {
+                  if (!etag || !withMeta) return reject(new Error('incompatible'));
+                  const resEtag = typeof res.headers?.etag === 'string' ? res.headers.etag : etag;
+                  return resolve({ notModified: true, etag: resEtag });
+                }
+                let rawBuf = Buffer.concat(chunks);
+                const enc = String(res.headers?.['content-encoding'] || '').toLowerCase().trim();
+                if (enc === 'gzip') {
+                  try {
+                    rawBuf = gunzipSync(rawBuf, { maxOutputLength: MAX_RESPONSE_BYTES });
+                  } catch {
+                    return reject(new Error('incompatible'));
+                  }
+                } else if (enc && enc !== 'identity') {
+                  return reject(new Error('incompatible'));
+                }
                 let body;
                 try {
-                  body = JSON.parse(Buffer.concat(chunks));
+                  body = JSON.parse(rawBuf.toString('utf8'));
                 } catch {}
                 if (res.statusCode === 404 && body?.code === 'THREAD_NOT_FOUND')
                   return reject(new Error('threadNotFound'));
@@ -586,11 +733,18 @@ export function createRemoteBridge({
                   return reject(err);
                 }
                 if (body?.ok !== true || !body.data) return reject(new Error('incompatible'));
-                resolve(body.data);
+                const resEtag = typeof res.headers?.etag === 'string' ? res.headers.etag : '';
+                resolve(withMeta ? { notModified: false, data: body.data, etag: resEtag } : body.data);
               });
             }
           );
-          req.on('error', reject);
+          req.on('error', (err) => {
+            if (req.reusedSocket && (err?.code === 'ECONNRESET' || err?.code === 'EPIPE')) {
+              err.reusedSocket = true;
+              err.retryable = true;
+            }
+            reject(err);
+          });
           req.end();
         });
       };
@@ -622,36 +776,57 @@ export function createRemoteBridge({
     const generation = epoch;
     const pending = (async () => {
       let result, ttl;
-      const fetchOnce = async () => {
-        const raw = await request(
+      const prevGood = lastGood.get(key) || null;
+      const fetchOnce = async (useEtag = true) => {
+        const res = await request(
           peer,
           peerToken(peer),
-          '/api/remote/live?threadId=' + encodeURIComponent(threadId)
+          '/api/remote/live?threadId=' + encodeURIComponent(threadId),
+          { etag: useEtag ? (prevGood?.etag || '') : '', withMeta: true }
         );
-        return validateRemoteLivePayload(raw, {
-          expectedEnvironmentId: peer.environmentId,
-          expectedThreadId: threadId
-        });
+        if (res.notModified) {
+          if (!prevGood) throw new Error('incompatible');
+          const elapsed = Math.max(0, now() - prevGood.receivedAtMs);
+          return {
+            data: advanceCachedLivePayload(prevGood.data, elapsed),
+            etag: res.etag || prevGood.etag || ''
+          };
+        }
+        return {
+          data: validateRemoteLivePayload(res.data, {
+            expectedEnvironmentId: peer.environmentId,
+            expectedThreadId: threadId
+          }),
+          etag: res.etag || ''
+        };
       };
       try {
-        let data;
+        let fetched;
         try {
-          data = await fetchOnce();
+          fetched = await fetchOnce(true);
         } catch (firstErr) {
           if (generation !== epoch || stopped || !isRetryableError(firstErr)) throw firstErr;
-          const proceed = await waitRetry(TRANSIENT_RETRY_DELAY_MS, generation);
-          if (!proceed) throw firstErr;
-          data = await fetchOnce();
+          if (firstErr.reusedSocket) {
+            destroyPeerAgents(peer.id);
+          } else {
+            const proceed = await waitRetry(TRANSIENT_RETRY_DELAY_MS, generation);
+            if (!proceed) throw firstErr;
+          }
+          fetched = await fetchOnce(!firstErr.reusedSocket);
         }
+        const { data, etag } = fetched;
         const reportedLabel = cleanLabelCandidate(data?.machineLabel);
         if (reportedLabel) observedPeerLabels.set(peer.id, reportedLabel);
         const receivedAtMs = now();
         transientStreaks.delete(peer.id);
         if (lastGood.size >= 64) lastGood.delete(lastGood.keys().next().value);
-        lastGood.set(key, { peerId: peer.id, data, receivedAtMs });
+        lastGood.set(key, { peerId: peer.id, data, receivedAtMs, etag });
         result = { status: 'connected', data, receivedAtMs };
         ttl = 500;
       } catch (e) {
+        if (e?.timedOut || permanent.has(e?.message) || e?.message === 'invalidAddress') {
+          destroyPeerAgents(peer.id);
+        }
         const status = permanent.has(e.message) || e.message === 'threadNotFound' ? e.message : 'offline';
         if (status === 'threadNotFound') {
           lastGood.delete(key);
@@ -671,6 +846,7 @@ export function createRemoteBridge({
             result = { status: 'connected', data: prev.data, receivedAtMs: prev.receivedAtMs, stale: true };
             ttl = 250;
           } else {
+            destroyPeerAgents(peer.id);
             clearPeerLastGood(peer.id);
             result = { status };
             const n = Math.min((penalties.get(peer.id)?.attempt ?? -1) + 1, 3);
@@ -681,6 +857,7 @@ export function createRemoteBridge({
             });
           }
         } else {
+          destroyPeerAgents(peer.id);
           clearPeerLastGood(peer.id);
           result = { status };
           if (generation === epoch && !permanent.has(penalties.get(peer.id)?.status)) {
@@ -727,6 +904,7 @@ export function createRemoteBridge({
       remote: {
         isRemote: true,
         status: result.status,
+        stale: Boolean(result.stale),
         environmentId,
         peerId: peer?.id || '',
         peerLabel: resolvePeerLabel(peer, data?.machineLabel),

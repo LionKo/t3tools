@@ -156,7 +156,7 @@ export function buildRequestLedger(rows, range, q, diagnosis, csvOnly = false, s
     by:lists(by),chartBy:chartShares,speeds:{speedMinTokens:50,items}}};
 }
 function exportCsv(rows) {
-  const keys = 'id dedupeKey timestampMs billingTsMs providerDriver accountId sourceGroup sourceKey modelId modelRaw effort role t3ThreadId t3ThreadTitle nativeSessionId status outcomeKnown retries errorCode errorText inputTokens outputTokens cacheReadTokens cacheWriteTokens thinkingTokens cacheHitPercent contextUsedTokens contextMaxTokens costUsd savedUsd durationMs ttftMs streamingMs tps tpsKind tpsEstimated compactionBefore excludedCompaction cacheAnomaly machineId machineLabel isRemote'.split(' ');
+  const keys = 'id dedupeKey timestampMs billingTsMs providerDriver accountId sourceGroup sourceKey modelId modelRaw effort role t3ThreadId t3ThreadTitle nativeSessionId status outcomeKnown retries retryDelayMs errorCode errorText inputTokens outputTokens cacheReadTokens cacheWriteTokens thinkingTokens cacheHitPercent contextUsedTokens contextMaxTokens costUsd savedUsd durationMs ttftMs streamingMs tps tpsKind tpsEstimated compactionBefore excludedCompaction cacheAnomaly machineId machineLabel isRemote'.split(' ');
   const quote = value => {
     const text = typeof value === 'string' && /^(?:\s*[=+@-]|[\t\r\n])/.test(value) ? "'" + value : String(value ?? '');
     return '"' + text.replaceAll('"','""') + '"';

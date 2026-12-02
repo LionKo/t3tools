@@ -496,12 +496,23 @@ export async function startDaemon({
 
   function runLaunchT3Async(opts = {}) {
     if (activeLaunchPromise) return activeLaunchPromise;
+    const onlyIfNotRunning = Boolean(opts?.onlyIfNotRunning);
     activeLaunchPromise = (async () => {
       const customExePath = String(ctx.settings.get()?.t3ExecutablePath || '').trim();
       const exeInfo = resolveT3ExecutableInfo(ctx.paths, { customExePath });
       const cdpConnected = Boolean(cdpHost?.getStatus()?.connected);
 
       if (cdpConnected) {
+        if (onlyIfNotRunning) {
+          return {
+            ok: true,
+            action: 'already_running',
+            alreadyRunning: true,
+            hasDebugFlag: true,
+            pid: cachedT3Process.mainPid || null,
+            exe: exeInfo.executablePath || ''
+          };
+        }
         if (t3WindowState.hidden && isTrayWindowControllerReady()) {
           await handleT3WindowAction({ action: 'show', reason: 'launch-focus' });
           return { ok: true, action: 'focused', alreadyRunning: true, pid: cachedT3Process.mainPid || null, exe: exeInfo.executablePath || '' };
@@ -527,6 +538,17 @@ export async function startDaemon({
             mainPid: proc.mainPid || null,
             exePath: proc.exePath || ''
           };
+          if (proc.running && onlyIfNotRunning) {
+            if (proc.hasDebugFlag) scheduleFastCdpReattach([300, 1200]);
+            return {
+              ok: true,
+              action: 'already_running',
+              alreadyRunning: true,
+              hasDebugFlag: Boolean(proc.hasDebugFlag),
+              pid: proc.mainPid || null,
+              exe: proc.exePath || exeInfo.executablePath || ''
+            };
+          }
           if (proc.running && !proc.hasDebugFlag) {
             if (opts?.relaunchIfNeeded) {
               return runRelaunchT3Async();
@@ -549,6 +571,15 @@ export async function startDaemon({
               ? { ...woken, action: 'focused', alreadyRunning: true }
               : woken;
           }
+        } else if (onlyIfNotRunning && checkT3Running()) {
+          return {
+            ok: true,
+            action: 'already_running',
+            alreadyRunning: true,
+            hasDebugFlag: false,
+            pid: null,
+            exe: exeInfo.executablePath || ''
+          };
         }
       }
 
@@ -1113,6 +1144,7 @@ export async function startDaemon({
     appUpdater,
     privacyGuard,
     handleRpc,
+    launchT3: runLaunchT3Async,
     getStatus: getDaemonStatus,
     stop
   };

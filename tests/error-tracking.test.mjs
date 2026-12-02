@@ -657,3 +657,69 @@ test('user-canceled requests do not trigger alerts, error insights, unread badge
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('retryDelayMs aggregates severity tiers in errorInsights, renders graded badges in UI, and exports to CSV', () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3-retry-delay-'));
+  const file = join(dir, 'store.sqlite');
+  const store = createTelemetryStore(file);
+  try {
+    const baseNow = +new Date(2026, 11, 2, 16, 0, 0);
+    const base = { accountId: 'Ultra', providerDriver: 'antigravity', modelId: 'gemini-4-neon', modelRaw: 'Gemini 4 Neon (High)' };
+    store.replaceSourceRequests('src-retry', '1', [
+      { ...base, id: 'r-minor', nativeSessionId: 's-minor', t3ThreadId: 't-minor', t3ThreadTitle: '短延迟重试会话', timestampMs: baseNow - 30000, status: 'success', retries: 1, retryDelayMs: 4067, durationMs: 6935, ttftMs: 6623, streamingMs: 312, errorCode: 'eof', errorText: 'EOF' },
+      { ...base, id: 'r-warn', nativeSessionId: 's-warn', t3ThreadId: 't-warn', t3ThreadTitle: '分钟级重试会话', timestampMs: baseNow - 20000, status: 'success', retries: 1, retryDelayMs: 64110, durationMs: 6800, ttftMs: 5920, streamingMs: 880, errorCode: 'eof', errorText: 'EOF after 1m' },
+      { ...base, id: 'r-crit', nativeSessionId: 's-crit', t3ThreadId: 't-crit', t3ThreadTitle: '十分钟超时重试会话', timestampMs: baseNow - 10000, status: 'success', retries: 1, retryDelayMs: 604060, durationMs: 9000, ttftMs: 5000, streamingMs: 4000, errorCode: 'timeout', errorText: 'stream idle timeout (10m0s)' }
+    ]);
+
+    const adapter = { syncAll() {} };
+    const engine = createAnalyticsEngine({
+      store,
+      settings: { get: () => DEFAULT_SETTINGS },
+      antigravityAdapter: adapter,
+      codexAdapter: adapter,
+      quotaAdapter: { readAllQuotas: () => ({ flatWindows: [] }) },
+      t3State: { readFailedRuns: () => [] }
+    });
+
+    const dash = engine.getDashboardData({ preset: 'all' }, { now: baseNow });
+    const s = dash.errorInsights.summary;
+    assert.equal(s.totalRetryDelayMs, 4067 + 64110 + 604060);
+    assert.equal(s.maxRetryDelayMs, 604060);
+    assert.equal(s.severeRetryCount, 2);
+    assert.equal(s.criticalRetryCount, 1);
+
+    const critSess = dash.errorInsights.affectedSessions.find(x => x.sessionKey === 't-crit');
+    assert.equal(critSess.maxRetryDelayMs, 604060);
+    assert.equal(critSess.totalRetryDelayMs, 604060);
+
+    // CSV export contains retryDelayMs column and values
+    const csvRes = engine.exportRequestsCsv({ preset: 'all' }, { now: baseNow });
+    assert.match(csvRes.csv, /"retryDelayMs"/);
+    assert.match(csvRes.csv, /"604060"/);
+
+    // UI renders severity-colored badges across error tracker, requests table, and detail view
+    const sharedViewsSrc = readFileSync(join(process.cwd(), 'src', 'ui', 'shared-views.js'), 'utf8');
+    const ctx = { console };
+    runInNewContext(
+      `${sharedViewsSrc}\n;this.__err = d => renderErrorTracker(d, { errorOnlyToday: true, includeRetried: true });\n;this.__tbl = d => renderRequestsTableCardHtml(d, {});\n;this.__det = (r, d) => ledDetail(r, d.requests, d);`,
+      ctx
+    );
+    const errHtml = ctx.__err(dash);
+    assert.match(errHtml, /pt-badge-muted[^>]*>耽误 4\.1s<\/span>/);
+    assert.match(errHtml, /pt-badge-warn[^>]*>耽误 1m04s<\/span>/);
+    assert.match(errHtml, /pt-badge-err[^>]*>严重 · 耽误 10m04s<\/span>/);
+    assert.match(errHtml, /严重 · 最长重试耽误 10m04s/);
+    assert.match(errHtml, /重试耽误 10m04s/);
+
+    const tblHtml = ctx.__tbl(dash);
+    assert.match(tblHtml, /重试 1 · 耽误 4\.1s/);
+    assert.match(tblHtml, /重试 1 · 耽误 10m04s/);
+
+    const detHtml = ctx.__det(dash.requests.items.find(r => r.id === 'r-crit'), dash);
+    assert.match(detHtml, /1 次重试 · 耽误 10m04s/);
+    assert.match(detHtml, /重试耽误 10m04s（含失败尝试与退避）/);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

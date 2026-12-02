@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, mkdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { createAntigravityAdapter, decodeAntigravityGeneration, readAntigravityConversationDb } from '../src/adapters/antigravity.mjs';
+import { computeAntigravityRetryDelayMs, createAntigravityAdapter, decodeAntigravityGeneration, readAntigravityConversationDb } from '../src/adapters/antigravity.mjs';
 import { createTelemetryStore } from '../src/core/telemetry-store.mjs';
 import { createPricingResolver } from '../src/core/pricing.mjs';
 import { ProtobufDecodeError } from '../src/core/protobuf.mjs';
@@ -296,4 +296,70 @@ test('Antigravity native subagents resolve parent T3 thread title via conversati
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('decodeAntigravityGeneration & computeAntigravityRetryDelayMs accurately measure fast EOF, 10m timeout, and boundary retry delays', () => {
+  const mkAttempt = (err, backoffMs) => Buffer.concat([
+    ...(err ? [pbBytes(3, err)] : []),
+    ...(backoffMs != null ? [pbBytes(7, pbDuration(backoffMs))] : [])
+  ]);
+  const chat = Buffer.concat([
+    pbBytes(11, pbDuration(6623)),
+    pbBytes(12, pbDuration(312)),
+    pbVarint(14, 1),
+    pbBytes(17, mkAttempt('request failed: Post "...": EOF', 4000)),
+    pbBytes(17, mkAttempt('', null)),
+    pbBytes(20, Buffer.concat([pbBytes(1, 'request_id'), pbBytes(2, 'req-eof-1')])),
+    pbBytes(20, Buffer.concat([pbBytes(1, 'last_step_index'), pbBytes(2, '2')])),
+    pbBytes(21, 'Gemini 4 Neon (High)')
+  ]);
+  const decoded = decodeAntigravityGeneration(Buffer.concat([pbBytes(1, chat), pbVarint(2, 3)]));
+  assert.equal(decoded.retries, 1);
+  assert.equal(decoded.retryAttempts[0].backoffMs, 4000);
+
+  // 1) Fast EOF: prev step completes at t0, type=17 fails at t0+61ms, target starts at t0+4067ms
+  const t0 = 1796200000000;
+  const fastSteps = new Map([
+    [1, { stepType: 101, createdMs: t0 - 1, completedMs: t0 }],
+    [2, { stepType: 17, createdMs: t0 + 61, completedMs: t0 + 61 }],
+    [3, { stepType: 15, createdMs: t0 + 4067, completedMs: t0 + 11002 }]
+  ]);
+  assert.equal(computeAntigravityRetryDelayMs(decoded, fastSteps, 1), 4067);
+
+  // 2) Slow 10m timeout retry: type=17 fails after 600s, backoff 4s -> 604060ms
+  const slowSteps = new Map([
+    [1, { stepType: 132, createdMs: t0 - 5000, completedMs: t0 }],
+    [2, { stepType: 17, createdMs: t0 + 600040, completedMs: t0 + 600040 }],
+    [3, { stepType: 15, createdMs: t0 + 604060, completedMs: t0 + 613000 }]
+  ]);
+  assert.equal(computeAntigravityRetryDelayMs(decoded, slowSteps, 1), 604060);
+
+  // 3) Consecutive failed generations: must walk back at most `effectiveRetries` type=17 steps
+  //    so an earlier generation's type=17 at idx=1 is NOT absorbed into this generation's delay.
+  const chainedSteps = new Map([
+    [0, { stepType: 15, createdMs: t0 - 700000, completedMs: t0 - 10000 }],
+    [1, { stepType: 17, createdMs: t0, completedMs: t0 }],
+    [2, { stepType: 17, createdMs: t0 + 4354, completedMs: t0 + 4354 }],
+    [3, { stepType: 15, createdMs: t0 + 11781, completedMs: t0 + 700000 }]
+  ]);
+  const chainedGen = {
+    ...decoded,
+    retryAttempts: [
+      { errorText: 'attempt 1 eof', backoffMs: 7227 },
+      { errorText: 'final stream reading error', backoffMs: 9813 }
+    ]
+  };
+  assert.equal(computeAntigravityRetryDelayMs(chainedGen, chainedSteps, 1), 11781);
+
+  // 4) Background prevStep finishing after firstErrStep: falls back to max(target - firstErr, backoff)
+  const asyncPrevSteps = new Map([
+    [1, { stepType: 132, createdMs: t0 - 15000, completedMs: t0 + 12000 }],
+    [2, { stepType: 17, createdMs: t0, completedMs: t0 }],
+    [3, { stepType: 15, createdMs: t0 + 4088, completedMs: t0 + 45000 }]
+  ]);
+  assert.equal(computeAntigravityRetryDelayMs(decoded, asyncPrevSteps, 1), 4088);
+
+  // 5) Missing steps: falls back to protobuf backoffMs
+  assert.equal(computeAntigravityRetryDelayMs(decoded, new Map(), 1), 4000);
+  assert.equal(computeAntigravityRetryDelayMs(decoded, fastSteps, 0), null);
 });

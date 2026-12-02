@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { mergeDurationIntervals } from '../analytics/usage-metrics.mjs';
 
 function fileStamp(filePath) {
   return [filePath, `${filePath}-wal`].map(p => {
@@ -459,7 +460,10 @@ export function createT3StateAdapter(paths) {
       cachedIndex = result;
       cachedIndexStamp = stamp;
       return cachedIndex;
-    } catch {
+    } catch (err) {
+      if (cachedIndex && isSqliteBusyError(err) && getDbIdentity(paths.stateDbPath)) {
+        return cachedIndex;
+      }
       return { ...(cachedIndex || emptyIndex()), dbUnavailable: true };
     }
   }
@@ -608,6 +612,56 @@ export function createT3StateAdapter(paths) {
           }
         }
 
+        // Thread-wide turn / step / tool summary for session stats popover
+        let threadTurnCount = null;
+        const threadRunCountStmt = prepareCached(conn, 'threadRunCount', 'orchestration_v2_projection_runs', `
+          SELECT COUNT(*) AS c FROM orchestration_v2_projection_runs
+          WHERE thread_id = ? AND status != 'queued'
+        `);
+        if (threadRunCountStmt) {
+          const c = Number(threadRunCountStmt.get(threadId)?.c);
+          if (Number.isFinite(c)) {
+            threadTurnCount = c > 0 ? Math.trunc(c) : (selectedRun && runStatus !== 'queued' ? 1 : 0);
+          }
+        }
+        let threadStepCount = null;
+        let threadToolCount = null;
+        let threadToolTimeMs = null;
+        const allThreadItemsStmt = prepareCached(conn, 'allThreadItems', 'orchestration_v2_projection_turn_items', `
+          SELECT type, status, updated_at, payload_json
+          FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ?
+        `);
+        if (allThreadItemsStmt) {
+          const allItemRows = allThreadItemsStmt.all(threadId);
+          let nonUserSteps = 0;
+          let tools = 0;
+          const toolIntervals = [];
+          for (const row of allItemRows) {
+            const itemType = String(row.type || '').trim();
+            if (itemType === 'user_message') continue;
+            nonUserSteps += 1;
+            if (itemType === 'assistant_message' || itemType === 'reasoning') continue;
+            tools += 1;
+            const payload = parseJsonSafe(row.payload_json, null);
+            const startMs = isoToMs(payload?.startedAt || payload?.createdAt);
+            if (startMs != null) {
+              const completedMs = (row.status === 'completed' || row.status === 'failed' || row.status === 'cancelled')
+                ? isoToMs(payload?.completedAt)
+                : null;
+              const endMs = completedMs != null && completedMs >= startMs
+                ? completedMs
+                : (row.status === 'running' ? now : isoToMs(row.updated_at));
+              if (endMs != null && endMs > startMs) {
+                toolIntervals.push([startMs, endMs]);
+              }
+            }
+          }
+          threadStepCount = nonUserSteps;
+          threadToolCount = tools;
+          threadToolTimeMs = mergeDurationIntervals(toolIntervals);
+        }
+
         // Check ACTIVELY streaming assistant message only (streaming = 1) (fixes P2 #12)
         let streamingInfo = { active: false, messageId: '', chars: 0, updatedAtMs: null };
         const streamingMsgStmt = (selectedRun && runStatus === 'running') ? prepareCached(conn, 'streamingMsg', 'orchestration_v2_projection_messages', `
@@ -691,6 +745,12 @@ export function createT3StateAdapter(paths) {
           pendingApproval,
           steps,
           totalSteps: steps.length,
+          threadStats: {
+            turnCount: threadTurnCount,
+            stepCount: threadStepCount,
+            toolCount: threadToolCount,
+            toolTimeMs: threadToolTimeMs
+          },
           streaming: streamingInfo
         };
       });

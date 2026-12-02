@@ -240,6 +240,7 @@ function serializeRequestForExport(r, { includeThreadTitle = true, includeErrorT
     status: r.status || 'success',
     outcomeKnown: r.outcomeKnown !== false,
     retries: r.retries || 0,
+    retryDelayMs: r.retryDelayMs ?? null,
     errorCode: r.errorCode || '',
     errorText: includeErrorText ? (r.errorText || '') : '',
     compactionBefore: Boolean(r.compactionBefore)
@@ -299,6 +300,7 @@ function parseRemoteRequestLine(line, peerMachineId, peerLabel) {
     status: typeof obj.status === 'string' && obj.status ? obj.status.slice(0, 32) : 'success',
     outcomeKnown: obj.outcomeKnown !== false,
     retries: Math.max(0, Math.trunc(Number(obj.retries) || 0)),
+    retryDelayMs: obj.retryDelayMs != null && Number.isFinite(Number(obj.retryDelayMs)) ? Math.max(0, Math.trunc(Number(obj.retryDelayMs))) : null,
     errorCode: typeof obj.errorCode === 'string' ? obj.errorCode.slice(0, 48) : '',
     errorText: typeof obj.errorText === 'string' ? obj.errorText.slice(0, 2000) : '',
     compactionBefore: Boolean(obj.compactionBefore)

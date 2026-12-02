@@ -4,7 +4,13 @@ export const REMOTE_BRIDGE_PROTOCOL_VERSION = 1;
 export const PAIRING_CODE_PREFIX = 't3bridge://v1/';
 export const isValidEnvironmentId = (value) =>
   typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(value) && !/\s/.test(value);
-export const isValidThreadId = isValidEnvironmentId;
+export const isValidThreadId = (value) =>
+  typeof value === 'string' &&
+  value.length > 0 &&
+  value.length <= 256 &&
+  !/\s/.test(value) &&
+  !value.includes('..') &&
+  /^[a-zA-Z0-9](?:[a-zA-Z0-9._:-]|%3[aA]){0,255}$/.test(value);
 const validToken = (value) =>
   typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) && value.length === 64;
 
@@ -197,6 +203,9 @@ export function buildSanitizedRemoteLivePayload(s, { environmentId, machineLabel
     'unresolved'
   );
   thread.run = fields(t.run, 'runId status', 'ordinal startedAtMs completedAtMs durationMs');
+  if (t.threadStats) {
+    thread.threadStats = fields(t.threadStats, '', 'turnCount stepCount toolCount toolTimeMs');
+  }
   thread.steps = list(t.steps, (step) => {
     const out = fields(
       step,
@@ -216,11 +225,33 @@ export function buildSanitizedRemoteLivePayload(s, { environmentId, machineLabel
           'usedTokens maxTokens usedPercent compactions cacheReadTokens inputTokens outputTokens cacheHitPercent ttftMs ttftSamples streamingMs durationMs decodeSpeed decodeSamples callTps outputThroughput throughputSamples tps liveTps lastRequestAtMs cacheWindowMs cacheAgeMs cacheRemainingMs',
           'tpsEstimated liveStreaming stale'
         );
-  if (context)
+  if (context) {
+    const rawStats = s.context?.sessionStats;
+    const sanitizedDrop = rawStats?.cacheDropAttribution && typeof rawStats.cacheDropAttribution === 'object'
+      ? fields(
+          rawStats.cacheDropAttribution,
+          'cause prevModel curModel',
+          'gapMs prevHit curHit prevCache curCache prevTotalIn curTotalIn timestampMs'
+        )
+      : null;
+    const sanitizedStats = rawStats && typeof rawStats === 'object' && !Array.isArray(rawStats)
+      ? {
+          ...fields(
+            rawStats,
+            'cacheTtlSource',
+            'turnCount stepCount requestCount errorCount toolCount totalTokens inputTokens cacheReadTokens cacheWriteTokens outputTokens thinkingTokens costUsd savedUsd avgTps peakTps latestTps recentAvgTps cacheHitPercent latestCacheHitPercent cacheWindowMs cacheTtlSamples cacheAnomalyCount modelTimeMs toolTimeMs avgTtftMs'
+          ),
+          speedSeries: list(rawStats.speedSeries, (p) => fields(p, 'model', 'idx tps timestampMs')).slice(-14),
+          cacheSeries: list(rawStats.cacheSeries, (p) => fields(p, 'model', 'idx hitPercent cacheReadTokens totalInputTokens timestampMs')).slice(-14),
+          cacheDropAttribution: sanitizedDrop
+        }
+      : null;
     Object.assign(context, {
       accountId,
-      categories: list(s.context.categories, (c) => fields(c, 'label', 'tokens'))
+      categories: list(s.context.categories, (c) => fields(c, 'label', 'tokens')),
+      ...(sanitizedStats ? { sessionStats: sanitizedStats } : {})
     });
+  }
   const group = accountId && s.quotas?.groups?.find((g) => g?.accountId === accountId);
   const groups = group
     ? [
@@ -252,7 +283,7 @@ export function buildSanitizedRemoteLivePayload(s, { environmentId, machineLabel
       flatWindows: []
     },
     threadErrors: list(s.threadErrors, (e) =>
-      fields(e, 'id errorCode modelId status', 'timestampMs retries', 'resolved')
+      fields(e, 'id errorCode modelId status', 'timestampMs retries retryDelayMs', 'resolved')
     )
   };
 }
