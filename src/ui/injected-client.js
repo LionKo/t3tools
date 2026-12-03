@@ -1924,7 +1924,10 @@
       if (st?.settings && revision === settingsRevision && lastSettings === initialSettings) lastSettings = st.settings;
       if (dashboardOpen) {
         const activeEl = overlayMount?.shadow?.activeElement;
-        const editingSyncInput = dashState.tab === 'settings' && activeEl && activeEl.tagName === 'INPUT' && activeEl.type === 'text' && (activeEl.dataset?.syncSetting || activeEl.dataset?.t3TypoInput);
+        const editingSyncInput = dashState.tab === 'settings' && activeEl && (
+          (activeEl.tagName === 'INPUT' && activeEl.type === 'text' && (activeEl.dataset?.syncSetting || activeEl.dataset?.t3TypoInput)) ||
+          (activeEl.tagName === 'TEXTAREA' && activeEl.dataset?.agRuleInput)
+        );
         if (!editingSyncInput && !isBridgeSettingsProtected()) renderDashboardOverlay();
       }
     } catch {}
@@ -3123,6 +3126,53 @@
         }
         return;
       }
+      if (action === 'sync-antigravity-rules' || action === 'force-sync-antigravity-rules') {
+        const force = action === 'force-sync-antigravity-rules';
+        try {
+          const st = await callRpc('applyAntigravityRules', { force });
+          if (st) {
+            if (lastStatus) lastStatus.antigravityRules = st;
+            else lastStatus = { antigravityRules: st };
+            renderDashboardOverlay();
+            showOverlayToast(st.lastError ? ('同步异常：' + st.lastError) : `已同步 ${st.syncedCount}/${st.totalCount} 个规则目标`);
+          }
+        } catch (err) {
+          showOverlayToast(err?.message || '同步 Antigravity 规则失败');
+        }
+        return;
+      }
+      if (action === 'save-antigravity-rules-content') {
+        const input = overlayMount?.contentEl?.querySelector('[data-ag-rule-input="customContent"]');
+        const customContent = String(input?.value || '');
+        try {
+          const st = await callRpc('applyAntigravityRules', { mode: 'custom', customContent });
+          if (st) {
+            if (lastStatus) lastStatus.antigravityRules = st;
+            else lastStatus = { antigravityRules: st };
+            await fetchOverlayStatus({ fresh: true });
+            renderDashboardOverlay();
+            showOverlayToast(st.lastError ? ('同步异常：' + st.lastError) : '自定义规则已保存并同步（新开对话生效）');
+          }
+        } catch (err) {
+          showOverlayToast(err?.message || '保存自定义规则失败');
+        }
+        return;
+      }
+      if (action === 'reset-antigravity-rules') {
+        try {
+          const st = await callRpc('resetAntigravityRules', {});
+          if (st) {
+            if (lastStatus) lastStatus.antigravityRules = st;
+            else lastStatus = { antigravityRules: st };
+            await fetchOverlayStatus({ fresh: true });
+            renderDashboardOverlay();
+            showOverlayToast(st.lastError ? ('恢复异常：' + st.lastError) : '已恢复内置极简版规则');
+          }
+        } catch (err) {
+          showOverlayToast(err?.message || '恢复内置规则失败');
+        }
+        return;
+      }
       if (action === 'refresh') {
         actionEl.classList?.add('busy');
         fetchOverlayStatus();
@@ -3270,6 +3320,31 @@
         }
       } catch (err) {
         showOverlayToast(err?.message || '保存字体设置失败');
+        renderDashboardOverlay();
+      }
+      return;
+    }
+    if (target?.dataset?.agRuleSetting) {
+      const key = target.dataset.agRuleSetting;
+      const value = Boolean(target.checked);
+      try {
+        const st = await callRpc('applyAntigravityRules', { [key]: value });
+        if (st) {
+          if (lastStatus) lastStatus.antigravityRules = st;
+          else lastStatus = { antigravityRules: st };
+        }
+        await fetchOverlayStatus({ fresh: true });
+        renderDashboardOverlay();
+        const ar = lastStatus?.antigravityRules || st;
+        if (ar?.lastError) {
+          showOverlayToast('应用失败：' + ar.lastError);
+        } else if (key === 'enabled') {
+          showOverlayToast(value ? `已启用并同步 ${ar?.syncedCount || 0}/${ar?.totalCount || 0} 个目标（新开对话生效）` : '已关闭并无损还原托管规则');
+        } else {
+          showOverlayToast(value ? '已开启原生 ~/.gemini 目录同步' : '已关闭并还原原生 ~/.gemini 规则');
+        }
+      } catch (err) {
+        showOverlayToast(err?.message || '保存 Antigravity 规则设置失败');
         renderDashboardOverlay();
       }
       return;

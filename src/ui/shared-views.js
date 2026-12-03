@@ -6316,6 +6316,121 @@ function renderT3TypographyCardHtml(statusData = null, { embedded = false, openD
   `;
 }
 
+function renderAntigravityRulesCardHtml(statusData = null, fallbackSettings = null, { openDetails = null } = {}) {
+  const cfg = statusData?.settings?.antigravityProgressRule || fallbackSettings?.antigravityProgressRule || {};
+  const st = statusData?.antigravityRules || {};
+  const enabled = typeof st.enabled === 'boolean' ? st.enabled : Boolean(cfg.enabled);
+  const includeNativeGemini = typeof st.includeNativeGemini === 'boolean'
+    ? st.includeNativeGemini
+    : (cfg.includeNativeGemini !== false);
+  const mode = st.mode || (cfg.mode === 'custom' ? 'custom' : 'preset');
+  const backupCorrupt = Boolean(st.backupCorrupt);
+  const lastError = String(st.lastError || '');
+  const t3InstanceCount = Number(st.t3InstanceCount || 0);
+  const t3SyncedCount = Number(st.t3SyncedCount || 0);
+  const totalCount = Number(st.totalCount || 0);
+  const syncedCount = Number(st.syncedCount || 0);
+  const missingCount = Number(st.missingCount || 0);
+  const outdatedCount = Number(st.outdatedCount || 0);
+  const conflictCount = Number(st.conflictCount || 0);
+  const nativeState = String(st.nativeGeminiState || (includeNativeGemini ? 'missing' : 'excluded'));
+  const editorContent = typeof st.activeContent === 'string' && st.activeContent
+    ? st.activeContent
+    : (typeof cfg.customContent === 'string' ? cfg.customContent : '');
+  const targets = Array.isArray(st.targets) ? st.targets : [];
+  const editorOpen = isSettingsDetailOpen(openDetails, 'antigravity-rules-editor');
+
+  const statusBadge = (() => {
+    if (backupCorrupt || lastError) return '<span class="pt-badge pt-badge-danger">规则异常</span>';
+    if (!enabled) return '<span class="pt-badge pt-badge-muted">未启用</span>';
+    if (conflictCount > 0) return `<span class="pt-badge pt-badge-warn">存在 ${conflictCount} 处手动修改</span>`;
+    if (missingCount + outdatedCount > 0) return '<span class="pt-badge pt-badge-warn">待同步</span>';
+    if (totalCount > 0) return `<span class="pt-badge pt-badge-ok">已同步 ${syncedCount}/${totalCount}</span>`;
+    return '<span class="pt-badge pt-badge-ok">已启用</span>';
+  })();
+
+  const summaryLine = (() => {
+    if (backupCorrupt || lastError) return `异常：${lastError || 'Antigravity 规则备份文件异常'}`;
+    if (!enabled) {
+      return '一键在所有 Antigravity 账号实例写入极简低损耗中途反馈规则（progress-reporting.md），新机器开箱即用，关闭时自动无损还原。';
+    }
+    const nativeText = includeNativeGemini
+      ? (nativeState === 'synced' ? '原生 ~/.gemini 已同步' : (nativeState === 'modified' ? '原生 ~/.gemini 本地已修改' : '原生 ~/.gemini 待同步'))
+      : '未同步原生 ~/.gemini';
+    const baseText = `T3 实例 ${t3SyncedCount}/${t3InstanceCount} 已同步 · ${nativeText} · 新开对话生效`;
+    if (conflictCount > 0) {
+      return `${baseText}（检测到 ${conflictCount} 个文件被手动改过，已保护不静默覆盖）`;
+    }
+    return baseText;
+  })();
+
+  const stateBadge = targetState => {
+    if (targetState === 'synced') return '<span class="pt-badge pt-badge-ok">已同步</span>';
+    if (targetState === 'outdated') return '<span class="pt-badge pt-badge-warn">待更新</span>';
+    if (targetState === 'modified') return '<span class="pt-badge pt-badge-warn">本地已修改</span>';
+    if (targetState === 'error') return '<span class="pt-badge pt-badge-danger">读写异常</span>';
+    return '<span class="pt-badge pt-badge-muted">未写入</span>';
+  };
+
+  const targetsHtml = targets.length
+    ? targets.map(t => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;">
+          <span class="pt-mono" style="font-size:11px;word-break:break-all;">${esc(t.label)} · ${esc(t.filePath)}</span>
+          ${stateBadge(t.state)}
+        </div>
+      `).join('')
+    : '<div class="pt-muted" style="font-size:11px;">当前未检测到 Antigravity 实例目录，新增账号后将自动补齐。</div>';
+
+  return `
+    <div class="settings-group-title">Antigravity 轻量中途反馈</div>
+    <div class="pt-card" data-pt-antigravity-rules-card="1">
+      <div class="setting-row" style="align-items:flex-start;">
+        <div style="min-width:0;flex:1;">
+          <div class="setting-label">自动托管 progress-reporting.md ${statusBadge}</div>
+          <div class="setting-desc">${esc(summaryLine)}</div>
+          ${enabled && (conflictCount > 0 || missingCount + outdatedCount > 0) ? `
+            <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              ${missingCount + outdatedCount > 0 ? `<button type="button" class="pt-btn pt-btn-accent" data-pt-action="sync-antigravity-rules"${backupCorrupt ? ' disabled' : ''}>立即同步全部</button>` : ''}
+              ${conflictCount > 0 ? `<button type="button" class="pt-btn" data-pt-action="force-sync-antigravity-rules"${backupCorrupt ? ' disabled' : ''}>覆盖本地手动修改</button>` : ''}
+            </div>
+          ` : ''}
+        </div>
+        <label class="pt-switch">
+          <input type="checkbox" data-ag-rule-setting="enabled" ${enabled ? 'checked' : ''}${backupCorrupt ? ' disabled' : ''} />
+          <span class="pt-switch-track"></span>
+        </label>
+      </div>
+      ${enabled ? `
+        <div class="setting-row">
+          <div style="min-width:0;flex:1;">
+            <div class="setting-label">同时同步到原生 ~/.gemini 目录</div>
+            <div class="setting-desc">除 T3 Code 全部 Antigravity 实例外，一并写入 ~/.gemini/config/rules/progress-reporting.md</div>
+          </div>
+          <label class="pt-switch">
+            <input type="checkbox" data-ag-rule-setting="includeNativeGemini" ${includeNativeGemini ? 'checked' : ''}${backupCorrupt ? ' disabled' : ''} />
+            <span class="pt-switch-track"></span>
+          </label>
+        </div>
+        <details class="pt-settings-details" data-pt-details-key="antigravity-rules-editor"${editorOpen ? ' open' : ''}>
+          <summary>规则正文与目标路径 · ${mode === 'custom' ? '自定义正文' : '内置极简版'}</summary>
+          <div class="pt-settings-details-body">
+            <div style="margin-bottom:6px;">
+              <textarea class="pt-input" data-ag-rule-input="customContent" rows="8" style="width:100%;min-height:132px;resize:vertical;font-family:var(--pt-mono);font-size:11.5px;line-height:1.5;padding:8px 10px;white-space:pre-wrap;box-sizing:border-box;"${backupCorrupt ? ' disabled' : ''}>${esc(editorContent)}</textarea>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+              <button type="button" class="pt-btn pt-btn-accent" data-pt-action="save-antigravity-rules-content"${backupCorrupt ? ' disabled' : ''}>保存为自定义并同步</button>
+              <button type="button" class="pt-btn" data-pt-action="reset-antigravity-rules"${backupCorrupt || mode === 'preset' ? ' disabled' : ''}>恢复内置极简版</button>
+              <span class="pt-muted" style="font-size:11px;">新开对话生效，关闭开关或卸载时自动还原原文件</span>
+            </div>
+            <div><strong>检测到的目标路径：</strong></div>
+            ${targetsHtml}
+          </div>
+        </details>
+      ` : ''}
+    </div>
+  `;
+}
+
 function renderPrivacyGuardCardHtml(statusData = null, fallbackSettings = null, { embedded = false, openDetails = null } = {}) {
   const cfg = statusData?.settings?.privacyGuard || fallbackSettings?.privacyGuard || {};
   const st = statusData?.privacyGuard || {};
@@ -7254,6 +7369,7 @@ function renderSettingsViewHtml(statusData = null, fallbackSettings = null, {
           </div>
         </div>
         <div id="settings-t3-typography-slot" class="pt-settings-slot">${renderT3TypographyCardHtml(statusData, { embedded, openDetails })}</div>
+        <div id="settings-antigravity-rules-slot" class="pt-settings-slot">${renderAntigravityRulesCardHtml(statusData, fallbackSettings, { openDetails })}</div>
         ${desktopTrayCardHtml}
       </div>
 

@@ -18,6 +18,7 @@ import { createHttpServer } from './http-server.mjs';
 import { createAppUpdater } from './app-updater.mjs';
 import { createPrivacyGuard } from './privacy-guard.mjs';
 import { createT3TypographyManager } from './t3-typography.mjs';
+import { createAntigravityRulesManager } from './antigravity-rules.mjs';
 import {
   inspectShortcuts,
   inspectShortcutsAsync,
@@ -140,6 +141,7 @@ export async function startDaemon({
   appUpdateOptions = {},
   privacyGuardOptions = {},
   t3TypographyOptions = {},
+  antigravityRulesOptions = {},
   deferInitialSync = false,
   onAutoExit = null,
   onShutdownRequest = null
@@ -165,6 +167,11 @@ export async function startDaemon({
   const t3Typography = createT3TypographyManager({
     paths: ctx.paths,
     ...t3TypographyOptions
+  });
+  const antigravityRules = createAntigravityRulesManager({
+    paths: ctx.paths,
+    settings: ctx.settings,
+    ...antigravityRulesOptions
   });
   const cfg = ctx.settings.get();
   const port = Number.isInteger(portOverride) ? portOverride : (cfg.port || 17373);
@@ -741,6 +748,7 @@ export async function startDaemon({
       appUpdate: appUpdater.getStatus(),
       privacyGuard: privacyGuard.getStatus({ cdpStatus, fresh, pendingApply: privacyApplyPending }),
       t3Typography: t3Typography.getStatus(),
+      antigravityRules: antigravityRules.getStatus(),
       multiMachineSync: ctx.folderSync.getStatus(now),
       todayUsage: ctx.engine.getTodayUsageSummary(now),
       sidebarUsage: ctx.engine.getSidebarUsageSummary(now, { preset: settings.sidebarUsageRange }),
@@ -855,6 +863,9 @@ export async function startDaemon({
         if (params?.privacyGuard) {
           await schedulePrivacyApply(updated.privacyGuard, { waitBudgetMs: 1500 });
         }
+        if (params?.antigravityProgressRule) {
+          antigravityRules.applySettings(updated.antigravityProgressRule);
+        }
         if (Object.prototype.hasOwnProperty.call(params || {}, 'closeT3ToTray')) {
           await syncCloseGuardToCdp(true);
         }
@@ -875,6 +886,12 @@ export async function startDaemon({
         return t3Typography.applyPatch(params || {});
       case 'resetT3Typography':
         return t3Typography.resetToDefault();
+      case 'getAntigravityRules':
+        return antigravityRules.getStatus();
+      case 'applyAntigravityRules':
+        return antigravityRules.applyPatch(params || {});
+      case 'resetAntigravityRules':
+        return antigravityRules.resetToPreset({ force: Boolean(params?.force) });
       case 'forceSync':
         ctx.engine.syncAll({ force: true, includeFolderSync: false });
         await ctx.folderSync.syncAsync({ force: true });
@@ -936,6 +953,9 @@ export async function startDaemon({
       }
       if (patch?.privacyGuard) {
         await schedulePrivacyApply(updated.privacyGuard, { waitBudgetMs: 1500 });
+      }
+      if (patch?.antigravityProgressRule) {
+        antigravityRules.applySettings(updated.antigravityProgressRule);
       }
       if (Object.prototype.hasOwnProperty.call(patch || {}, 'closeT3ToTray')) {
         await syncCloseGuardToCdp(true);
@@ -1044,12 +1064,14 @@ export async function startDaemon({
       if (latestPrivacy?.blockTelemetryAndTracing || existsSync(ctx.paths.privacyEnvBackupPath)) {
         privacyGuard.applySettingsAsync(latestPrivacy).catch(() => {});
       }
+      antigravityRules.syncNewInstancesIfEnabled();
     }, 300);
     initialShortcutTimer.unref?.();
   } else {
     if (cfg?.privacyGuard?.blockTelemetryAndTracing || existsSync(ctx.paths.privacyEnvBackupPath)) {
       await privacyGuard.applySettingsAsync(cfg.privacyGuard).catch(() => {});
     }
+    antigravityRules.syncNewInstancesIfEnabled();
     try {
       await ctx.folderSync.syncAsync({ force: true });
     } catch {}
@@ -1057,6 +1079,7 @@ export async function startDaemon({
   if (!stopped) {
     folderSyncTimer = setInterval(() => {
       if (stopped) return;
+      antigravityRules.syncNewInstancesIfEnabled();
       const syncCfg = ctx.settings.get()?.multiMachineSync;
       if (!syncCfg?.enabled || !String(syncCfg.syncDir || '').trim()) return;
       ctx.folderSync.syncAsync().catch(() => {});
@@ -1157,6 +1180,7 @@ export async function startDaemon({
     appUpdater,
     privacyGuard,
     t3Typography,
+    antigravityRules,
     handleRpc,
     launchT3: runLaunchT3Async,
     getStatus: getDaemonStatus,

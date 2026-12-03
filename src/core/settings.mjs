@@ -45,6 +45,12 @@ export const DEFAULT_SETTINGS = {
     blockTelemetryAndTracing: false,
     blockGoogleFavicons: false
   },
+  antigravityProgressRule: {
+    enabled: false,
+    includeNativeGemini: true,
+    mode: 'preset',
+    customContent: ''
+  },
   anomalyConfig: {
     maxGapMs: 180000,
     minPrevCache: 4000,
@@ -234,6 +240,28 @@ export function sanitizeSettingsPatch(patch) {
     }
     clean.privacyGuard = cleanPrivacy;
   }
+  if (Object.hasOwn(patch, 'antigravityProgressRule')) {
+    const ar = patch.antigravityProgressRule;
+    if (!ar || typeof ar !== 'object' || Array.isArray(ar)) throw new Error('antigravityProgressRule 必须为对象');
+    const cleanRule = {};
+    for (const boolKey of ['enabled', 'includeNativeGemini']) {
+      if (!Object.hasOwn(ar, boolKey)) continue;
+      if (typeof ar[boolKey] !== 'boolean') throw new Error(`${boolKey} 必须为布尔值`);
+      cleanRule[boolKey] = ar[boolKey];
+    }
+    if (Object.hasOwn(ar, 'mode')) {
+      if (ar.mode !== 'preset' && ar.mode !== 'custom') throw new Error('mode 必须为 preset 或 custom');
+      cleanRule.mode = ar.mode;
+    }
+    if (Object.hasOwn(ar, 'customContent')) {
+      if (typeof ar.customContent !== 'string') throw new Error('customContent 必须为字符串');
+      if (ar.customContent.includes('\0') || ar.customContent.length > 8000 || Buffer.byteLength(ar.customContent, 'utf8') > 16384) {
+        throw new Error('customContent 格式或长度无效');
+      }
+      cleanRule.customContent = ar.customContent.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    }
+    clean.antigravityProgressRule = cleanRule;
+  }
   if (Object.hasOwn(patch,'remoteBridge')) clean.remoteBridge = sanitizeBridgeConfig(patch.remoteBridge);
   return clean;
 }
@@ -262,6 +290,7 @@ function mergeSettings(base, rawPatch) {
     appUpdates: { ...base.appUpdates, ...(safePatch.appUpdates || {}) },
     multiMachineSync: { ...base.multiMachineSync, ...(safePatch.multiMachineSync || {}) },
     privacyGuard: { ...base.privacyGuard, ...(safePatch.privacyGuard || {}) },
+    antigravityProgressRule: { ...base.antigravityProgressRule, ...(safePatch.antigravityProgressRule || {}) },
     overviewPosition: {
       ...base.overviewPosition,
       ...(safePatch.overviewPosition || {})

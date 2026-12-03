@@ -34,6 +34,7 @@ export function resolvePaths(overrides = {}) {
     (overrides.codexSessionsDir ? join(dirname(codexSessionsDir), 'archived_sessions') : join(codexHome, 'archived_sessions'))
   );
   const claudeProjectsDir = resolve(overrides.claudeProjectsDir || join(home, '.claude', 'projects'));
+  const nativeGeminiRulesDir = resolve(overrides.nativeGeminiRulesDir || join(home, '.gemini', 'config', 'rules'));
 
   const t3InstallCandidates = [
     overrides.t3InstallDir,
@@ -67,12 +68,14 @@ export function resolvePaths(overrides = {}) {
     codexSessionsDir,
     codexArchivedSessionsDir,
     claudeProjectsDir,
+    nativeGeminiRulesDir,
     pluginDataDir,
     pluginSettingsPath: join(pluginDataDir, 'settings.json'),
     telemetryDbPath: join(pluginDataDir, 'telemetry.sqlite'),
     runtimeFilePath: join(pluginDataDir, 'runtime.json'),
     launcherBackupPath: join(pluginDataDir, 'launcher-backup.json'),
     privacyEnvBackupPath: join(pluginDataDir, 'privacy-env-backup.json'),
+    antigravityRulesBackupPath: join(pluginDataDir, 'antigravity-rules-backup.json'),
     launcherVbsPath: join(pluginDataDir, 'launch-t3.vbs'),
     trayExePath: join(pluginDataDir, 'T3Tools.exe'),
     trayConfigPath: join(pluginDataDir, 'tray-config.json')

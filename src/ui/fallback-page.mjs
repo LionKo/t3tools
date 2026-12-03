@@ -899,7 +899,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         const activeEl = document.activeElement;
         if (activeEl && viewSettingsEl.contains(activeEl)) {
           const tag = String(activeEl.tagName || '').toUpperCase();
-          if (tag === 'SELECT') return true;
+          if (tag === 'SELECT' || tag === 'TEXTAREA') return true;
           if (tag === 'INPUT' && activeEl.type !== 'checkbox' && activeEl.type !== 'radio') return true;
         }
         return false;
@@ -1789,6 +1789,44 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           }
           return;
         }
+        if (act === 'sync-antigravity-rules' || act === 'force-sync-antigravity-rules') {
+          const force = act === 'force-sync-antigravity-rules';
+          const res = await postApi('/api/antigravity/rules/apply', { force }).catch(() => null);
+          if (res?.ok && res.data) {
+            statusData = { ...(statusData || {}), antigravityRules: res.data };
+            renderShellStatus({ forceSettings: true });
+            showToast(res.data.lastError ? ('同步异常：' + res.data.lastError) : ('已同步 ' + res.data.syncedCount + '/' + res.data.totalCount + ' 个规则目标'));
+          } else {
+            showToast(res?.error || '同步 Antigravity 规则失败');
+          }
+          return;
+        }
+        if (act === 'save-antigravity-rules-content') {
+          const input = viewSettingsEl?.querySelector('[data-ag-rule-input="customContent"]');
+          const customContent = String(input?.value || '');
+          const res = await postApi('/api/antigravity/rules/apply', { mode: 'custom', customContent }).catch(() => null);
+          if (res?.ok && res.data) {
+            statusData = { ...(statusData || {}), antigravityRules: res.data };
+            await fetchStatus();
+            renderShellStatus({ forceSettings: true });
+            showToast(res.data.lastError ? ('同步异常：' + res.data.lastError) : '自定义规则已保存并同步（新开对话生效）');
+          } else {
+            showToast(res?.error || '保存自定义规则失败');
+          }
+          return;
+        }
+        if (act === 'reset-antigravity-rules') {
+          const res = await postApi('/api/antigravity/rules/reset', {}).catch(() => null);
+          if (res?.ok && res.data) {
+            statusData = { ...(statusData || {}), antigravityRules: res.data };
+            await fetchStatus();
+            renderShellStatus({ forceSettings: true });
+            showToast(res.data.lastError ? ('恢复异常：' + res.data.lastError) : '已恢复内置极简版规则');
+          } else {
+            showToast(res?.error || '恢复内置规则失败');
+          }
+          return;
+        }
         if (act === 'pick-t3-exe') {
           postHostMessage({ action: 'pickT3Executable' });
           return;
@@ -2017,6 +2055,27 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
             showToast(res.data.restartRequired ? '字体设置已保存，请重启 T3 Code 生效' : '字体设置已保存');
           } else {
             showToast(res?.error || '保存字体设置失败');
+            renderShellStatus({ forceSettings: true });
+          }
+          return;
+        }
+        if (e.target.dataset.agRuleSetting) {
+          const key = e.target.dataset.agRuleSetting;
+          const value = Boolean(e.target.checked);
+          const res = await postApi('/api/antigravity/rules/apply', { [key]: value }).catch(() => null);
+          if (res?.ok && res.data) {
+            statusData = { ...(statusData || {}), antigravityRules: res.data };
+            await fetchStatus();
+            renderShellStatus({ forceSettings: true });
+            if (res.data.lastError) {
+              showToast('应用失败：' + res.data.lastError);
+            } else if (key === 'enabled') {
+              showToast(value ? ('已启用并同步 ' + (res.data.syncedCount || 0) + '/' + (res.data.totalCount || 0) + ' 个目标（新开对话生效）') : '已关闭并无损还原托管规则');
+            } else {
+              showToast(value ? '已开启原生 ~/.gemini 目录同步' : '已关闭并还原原生 ~/.gemini 规则');
+            }
+          } else {
+            showToast(res?.error || '保存 Antigravity 规则设置失败');
             renderShellStatus({ forceSettings: true });
           }
           return;

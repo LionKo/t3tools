@@ -7,6 +7,7 @@ import { resolvePaths, findLatestUsageScanCache } from '../src/core/paths.mjs';
 import { createSettingsStore } from '../src/core/settings.mjs';
 import { createRuntimeContext, probeRunningDaemon, startDaemon, PLUGIN_VERSION } from '../src/host/daemon.mjs';
 import { createPrivacyGuard, restorePrivacyEnvBackup } from '../src/host/privacy-guard.mjs';
+import { restoreAntigravityRulesBackup } from '../src/host/antigravity-rules.mjs';
 import {
   inspectShortcuts,
   patchT3Launchers,
@@ -261,12 +262,19 @@ async function cmdUninstall() {
     process.exitCode = 1;
     return;
   }
+  const rulesRestore = restoreAntigravityRulesBackup(paths);
+  if (!rulesRestore.ok) {
+    console.error('Antigravity 规则还原失败：', rulesRestore.error || '未知错误');
+    process.exitCode = 1;
+    return;
+  }
   if (process.platform === 'win32') {
     setTrayAutoStart(false, '');
     removeT3ToolsTrayShortcuts(paths);
   }
   const envNote = envRestore.restored ? '，并还原了 T3Tools 写入的隐私环境变量' : '';
-  console.log(`[T3Tools] 已无损还原 ${res.restored} 个 T3 Code 快捷方式并清理托盘快捷方式与自启配置${envNote}。`);
+  const rulesNote = rulesRestore.restored ? `，并还原了 ${rulesRestore.restored} 份 Antigravity 托管规则` : '';
+  console.log(`[T3Tools] 已无损还原 ${res.restored} 个 T3 Code 快捷方式并清理托盘快捷方式与自启配置${envNote}${rulesNote}。`);
 }
 
 async function cmdStatus() {

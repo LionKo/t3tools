@@ -10,7 +10,7 @@ function loadSharedViews() {
   const src = readFileSync(new URL('../src/ui/shared-views.js', import.meta.url), 'utf8');
   const sandbox = {};
   runInNewContext(
-    `${src}\nthis.__exports = { renderSettingsViewHtml, renderEmbeddedSettingsHtml, renderDashboardHtml, renderMultiMachineSyncCardHtml, renderPrivacyGuardCardHtml, renderT3TypographyCardHtml, renderRemoteBridgeCardHtml, normalizeSettingsSection };`,
+    `${src}\nthis.__exports = { renderSettingsViewHtml, renderEmbeddedSettingsHtml, renderDashboardHtml, renderMultiMachineSyncCardHtml, renderPrivacyGuardCardHtml, renderT3TypographyCardHtml, renderAntigravityRulesCardHtml, renderRemoteBridgeCardHtml, normalizeSettingsSection };`,
     sandbox
   );
   return sandbox.__exports;
@@ -57,6 +57,8 @@ test('unified settings renders identical 4-tab structure for standalone and embe
     assert.match(html, /data-t3-typo-setting="fontSizeInterface"/);
     assert.match(html, /data-t3-typo-setting="fontSizeCode"/);
     assert.match(html, /data-t3-typo-input="fontFamilySans"/);
+    assert.match(html, /data-pt-antigravity-rules-card="1"/);
+    assert.match(html, /data-ag-rule-setting="enabled"/);
     assert.equal(html.includes('参考 Magpie'), false, 'should remove developer reference copy');
   }
 
@@ -147,6 +149,7 @@ test('fallback HTML and client bundle compile cleanly and preserve unified setti
   assert.equal(fbHtml.includes("closest?.('[data-pt-theme]')"), false, 'theme button click delegation must not match <body data-pt-theme>');
   assert.match(fbHtml, /id="settings-privacy-guard-slot"/);
   assert.match(fbHtml, /id="settings-t3-typography-slot"/);
+  assert.match(fbHtml, /id="settings-antigravity-rules-slot"/);
   assert.match(fbHtml, /id="settings-remote-bridge-slot"/);
   assert.match(fbHtml, /id="settings-multi-machine-sync-slot"/);
   assert.match(fbHtml, /id="side-t3-launch-btn"/);
