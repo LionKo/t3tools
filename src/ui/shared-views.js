@@ -6191,6 +6191,131 @@ function renderOverlayAppUpdateBannerHtml(upd, dismissedVer = '') {
           </div>`;
 }
 
+function renderT3TypographyCardHtml(statusData = null, { embedded = false, openDetails = null } = {}) {
+  const st = statusData?.t3Typography || {};
+  const vals = st.values || {};
+  const fontSmoothing = typeof vals.fontSmoothing === 'boolean' ? vals.fontSmoothing : true;
+  const disableFontSmoothing = !fontSmoothing;
+  const fontSizeInterface = Number.isInteger(Number(vals.fontSizeInterface)) ? Number(vals.fontSizeInterface) : 16;
+  const fontSizeCode = Number.isInteger(Number(vals.fontSizeCode)) ? Number(vals.fontSizeCode) : 13;
+  const fontFamilySans = typeof vals.fontFamilySans === 'string' ? vals.fontFamilySans : '';
+  const preset = st.preset || (
+    !fontSmoothing && fontSizeInterface === 15 && fontSizeCode === 12 && fontFamilySans.toLowerCase() === 'segoe ui'
+      ? 'codex'
+      : (fontSmoothing && fontSizeInterface === 16 && fontSizeCode === 13 && !fontFamilySans ? 'default' : 'custom')
+  );
+  const corrupt = Boolean(st.corrupt);
+  const restartRequired = Boolean(st.restartRequired);
+  const lastError = String(st.lastError || '');
+  const settingsPath = String(st.settingsPath || '~/.t3/userdata/settings.json');
+  const infoOpen = isSettingsDetailOpen(openDetails, 't3-typography-info');
+
+  const statusBadge = (() => {
+    if (corrupt || lastError) return '<span class="pt-badge pt-badge-danger">配置异常</span>';
+    if (restartRequired) return '<span class="pt-badge pt-badge-warn">需重启 T3 Code</span>';
+    if (preset === 'codex') return '<span class="pt-badge pt-badge-ok">Codex 精致风格</span>';
+    if (preset === 'custom') return '<span class="pt-badge pt-badge-ok">已自定义</span>';
+    return '<span class="pt-badge pt-badge-muted">T3 默认</span>';
+  })();
+
+  const summaryLine = (() => {
+    if (corrupt || lastError) return `异常：${lastError || 'T3 Code settings.json 格式异常'}`;
+    if (restartRequired) return '字体配置已写入 T3 Code settings.json，需重启一次 T3 Code 使修改生效。';
+    if (preset === 'codex') return '当前已启用 Codex 精致预设（关闭灰度平滑 · 15px 界面 · 12px 代码 · Segoe UI）。';
+    if (preset === 'custom') {
+      const fontLabel = fontFamilySans || 'T3 默认（Inter Variable）';
+      return `当前配置：${disableFontSmoothing ? 'ClearType 清晰渲染' : '灰度字体平滑'} · ${fontSizeInterface}px 界面 · ${fontSizeCode}px 代码 · ${fontLabel}`;
+    }
+    return '一键应用 Codex 精致风格（关闭 Windows 灰度平滑 + 15px 界面 + 12px 代码 + Segoe UI），方便多设备快速对齐。';
+  })();
+
+  const interfaceSizeOptions = [12, 13, 14, 15, 16, 17, 18, 19, 20].map(px => {
+    const tag = px === 15 ? '（推荐）' : (px === 16 ? '（默认）' : '');
+    return `<option value="${px}"${fontSizeInterface === px ? ' selected' : ''}>${px}px${tag}</option>`;
+  }).join('');
+
+  const codeSizeOptions = [10, 11, 12, 13, 14, 15, 16, 17, 18].map(px => {
+    const tag = px === 12 ? '（推荐）' : (px === 13 ? '（默认）' : '');
+    return `<option value="${px}"${fontSizeCode === px ? ' selected' : ''}>${px}px${tag}</option>`;
+  }).join('');
+
+  return `
+    <div class="settings-group-title">T3 Code 字体与显示优化</div>
+    <div class="pt-card" data-pt-t3-typography-card="1">
+      <div class="setting-row" style="align-items:flex-start;">
+        <div style="min-width:0;flex:1;">
+          <div class="setting-label">一键显示优化预设 ${statusBadge}</div>
+          <div class="setting-desc">${esc(summaryLine)}</div>
+          ${restartRequired ? `
+            <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="pt-btn pt-btn-accent" data-pt-action="relaunch-t3-typography">重启 T3 Code 使配置生效</button>
+              <span class="pt-muted" style="font-size:11px;">优雅重启并自动重新吸附</span>
+            </div>
+          ` : ''}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+          <button type="button" class="pt-btn pt-btn-accent" data-pt-action="apply-t3-typography-codex"${corrupt || preset === 'codex' ? ' disabled' : ''}>一键应用 Codex 风格</button>
+          <button type="button" class="pt-btn" data-pt-action="reset-t3-typography"${corrupt || preset === 'default' ? ' disabled' : ''}>恢复 T3 默认</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div style="min-width:0;flex:1;">
+          <div class="setting-label">关闭灰度字体平滑（恢复 Windows ClearType）</div>
+          <div class="setting-desc">T3 Code 在 Windows 隐藏了该开关但默认开启灰度平滑，开启此项写入 fontSmoothing: false 恢复锐利文字</div>
+        </div>
+        <label class="pt-switch">
+          <input type="checkbox" data-t3-typo-setting="disableFontSmoothing" ${disableFontSmoothing ? 'checked' : ''}${corrupt ? ' disabled' : ''} />
+          <span class="pt-switch-track"></span>
+        </label>
+      </div>
+      <div class="setting-row">
+        <div style="min-width:0;flex:1;">
+          <div class="setting-label">界面字号</div>
+          <div class="setting-desc">调整 T3 Code 基准 UI 与会话正文比例（默认 16px，Codex 风格推荐 15px）</div>
+        </div>
+        <select class="pt-select pt-mono" aria-label="T3 Code 界面字号" data-t3-typo-setting="fontSizeInterface" style="width:136px;"${corrupt ? ' disabled' : ''}>
+          ${interfaceSizeOptions}
+        </select>
+      </div>
+      <div class="setting-row">
+        <div style="min-width:0;flex:1;">
+          <div class="setting-label">代码字号</div>
+          <div class="setting-desc">作用于代码块、Diff 与文件预览（默认 13px，Codex 风格推荐 12px）</div>
+        </div>
+        <select class="pt-select pt-mono" aria-label="T3 Code 代码字号" data-t3-typo-setting="fontSizeCode" style="width:136px;"${corrupt ? ' disabled' : ''}>
+          ${codeSizeOptions}
+        </select>
+      </div>
+      <div class="setting-row" style="align-items:flex-start;">
+        <div style="min-width:0;flex:1;">
+          <div class="setting-label">界面字体</div>
+          <div class="setting-desc">留空使用 T3 默认（Inter Variable）；可填 Segoe UI 或本机已安装的中文字体</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+          <input class="pt-input" type="text" list="pt-t3-font-presets" placeholder="留空为 T3 默认" value="${esc(fontFamilySans)}" data-t3-typo-input="fontFamilySans" style="width:176px;"${corrupt ? ' disabled' : ''} />
+          <datalist id="pt-t3-font-presets">
+            <option value="Segoe UI"></option>
+            <option value="Microsoft YaHei UI"></option>
+            <option value="HarmonyOS Sans SC"></option>
+            <option value="MiSans"></option>
+            <option value="Noto Sans SC"></option>
+            <option value="PingFang SC"></option>
+            <option value="Sarasa Gothic SC"></option>
+          </datalist>
+          <button type="button" class="pt-btn" data-pt-action="save-t3-typography-font"${corrupt ? ' disabled' : ''}>保存</button>
+        </div>
+      </div>
+      <details class="pt-settings-details" data-pt-details-key="t3-typography-info"${infoOpen ? ' open' : ''}>
+        <summary>写入位置与说明</summary>
+        <div class="pt-settings-details-body">
+          <div><strong>目标配置：</strong><span class="pt-mono">${esc(settingsPath)}</span></div>
+          <div>仅修改 <span class="pt-mono">fontSmoothing</span>、<span class="pt-mono">fontSizeInterface</span>、<span class="pt-mono">fontSizeCode</span>、<span class="pt-mono">fontFamilySans</span> 四个字段，保留 T3 Code 其余全部设置；随时可一键恢复默认。${embedded ? '若 T3 Code 正在运行，修改后请点击上方按钮重启使其生效。' : ''}</div>
+        </div>
+      </details>
+    </div>
+  `;
+}
+
 function renderPrivacyGuardCardHtml(statusData = null, fallbackSettings = null, { embedded = false, openDetails = null } = {}) {
   const cfg = statusData?.settings?.privacyGuard || fallbackSettings?.privacyGuard || {};
   const st = statusData?.privacyGuard || {};
@@ -6872,6 +6997,7 @@ function renderSettingsViewHtml(statusData = null, fallbackSettings = null, {
     : (embedded ? '已通过本地 CDP 桥接连接 T3Tools 服务' : 'http://127.0.0.1:17373');
 
   const pgRestart = Boolean(statusData?.privacyGuard?.restartRequired);
+  const typoRestart = Boolean(statusData?.t3Typography?.restartRequired);
   const bridgePeers = Array.isArray(cfg.remoteBridge?.peers) ? cfg.remoteBridge.peers.length : 0;
   const syncActive = Boolean(cfg.remoteBridge?.server?.enabled || cfg.multiMachineSync?.enabled || bridgePeers > 0);
   const hasAnyUpdate = Boolean(
@@ -6880,7 +7006,7 @@ function renderSettingsViewHtml(statusData = null, fallbackSettings = null, {
   );
 
   const tabMeta = {
-    general: '',
+    general: typoRestart ? '<span class="pt-settings-tab-dot" data-tone="warning" title="T3 Code 字体配置需重启生效"></span>' : '',
     alerts: pgRestart ? '<span class="pt-settings-tab-dot" data-tone="warning" title="隐私规则需重启 T3 Code 生效"></span>' : '',
     sync: syncActive
       ? (bridgePeers > 0
@@ -6911,7 +7037,7 @@ function renderSettingsViewHtml(statusData = null, fallbackSettings = null, {
 
   const trayReadyNow = Boolean(statusData?.t3WindowControl?.trayReady);
   const closeT3Desc = trayReadyNow || !embedded
-    ? '拦截 T3 Code 的关闭（×）与 Alt+F4 并隐藏到托盘，后台 Agent 继续运行（Ctrl+R / F5 刷新不受影响；右键托盘可显示/隐藏，退出 T3Tools 时会自动恢复窗口）'
+    ? '拦截 T3 Code 的关闭（×）与 Alt+F4 并隐藏到托盘，后台 Agent 继续运行（Ctrl+R / F5 刷新不受影响；右键托盘可显示/隐藏或退出 T3 Code，退出 T3Tools 时会自动恢复窗口）'
     : '拦截 T3 Code 的关闭（×）与 Alt+F4 并隐藏到托盘（需通过 T3Tools 托盘程序运行方可生效）';
 
   const desktopTrayCardHtml = embedded ? `
@@ -7127,6 +7253,7 @@ function renderSettingsViewHtml(statusData = null, fallbackSettings = null, {
             </select>
           </div>
         </div>
+        <div id="settings-t3-typography-slot" class="pt-settings-slot">${renderT3TypographyCardHtml(statusData, { embedded, openDetails })}</div>
         ${desktopTrayCardHtml}
       </div>
 

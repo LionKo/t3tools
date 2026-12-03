@@ -1924,7 +1924,7 @@
       if (st?.settings && revision === settingsRevision && lastSettings === initialSettings) lastSettings = st.settings;
       if (dashboardOpen) {
         const activeEl = overlayMount?.shadow?.activeElement;
-        const editingSyncInput = dashState.tab === 'settings' && activeEl && activeEl.tagName === 'INPUT' && activeEl.type === 'text' && activeEl.dataset?.syncSetting;
+        const editingSyncInput = dashState.tab === 'settings' && activeEl && activeEl.tagName === 'INPUT' && activeEl.type === 'text' && (activeEl.dataset?.syncSetting || activeEl.dataset?.t3TypoInput);
         if (!editingSyncInput && !isBridgeSettingsProtected()) renderDashboardOverlay();
       }
     } catch {}
@@ -2233,9 +2233,113 @@
     });
   }
 
+  let confirmModal = null;
+  function closeConfirmModal(result = false) {
+    if (!confirmModal) return;
+    const current = confirmModal;
+    confirmModal = null;
+    themeSync.unregister(current.host);
+    try { current.host.remove(); } catch {}
+    try { current.resolve(Boolean(result)); } catch {}
+  }
+
+  function openConfirmModal({
+    title = '请确认操作',
+    message = '',
+    confirmText = '确认',
+    cancelText = '取消',
+    tone = 'accent'
+  } = {}) {
+    closeConfirmModal(false);
+    return new Promise(resolve => {
+      const host = document.createElement('div');
+      host.id = 't3tools-confirm-modal';
+      host.setAttribute('data-t3tools', '1');
+      host.style.cssText = 'position:fixed;inset:0;z-index:99999;';
+      const shadow = host.attachShadow({ mode: 'closed' });
+      const styleEl = document.createElement('style');
+      styleEl.textContent = PT_SHARED_CSS + `
+        .pt-confirm-modal-backdrop {
+          position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+          padding: 16px; background: rgba(0, 0, 0, 0.56); backdrop-filter: blur(4px); z-index: 99999;
+        }
+        .pt-confirm-modal-box {
+          width: min(420px, 100%); border-radius: 12px;
+          background: var(--pt-card, #14161b); color: var(--pt-fg, #f3f4f6);
+          border: 1px solid var(--pt-border, rgba(255, 255, 255, 0.14));
+          box-shadow: var(--pt-shadow, 0 14px 36px rgba(0, 0, 0, 0.5));
+          padding: 18px 20px; display: flex; flex-direction: column; gap: 10px;
+          font-family: var(--pt-font-sans, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif);
+        }
+        .pt-confirm-modal-title { font-size: 14px; font-weight: 600; line-height: 1.4; }
+        .pt-confirm-modal-desc { font-size: 12px; color: var(--pt-muted, #9ca3af); line-height: 1.6; white-space: pre-line; }
+        .pt-confirm-modal-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+      `;
+      const rootEl = document.createElement('div');
+      rootEl.className = 'pt-root';
+      const backdropEl = document.createElement('div');
+      backdropEl.className = 'pt-confirm-modal-backdrop';
+      const boxEl = document.createElement('div');
+      boxEl.className = 'pt-confirm-modal-box';
+      boxEl.setAttribute('role', 'dialog');
+      boxEl.setAttribute('aria-modal', 'true');
+
+      const titleEl = document.createElement('div');
+      titleEl.className = 'pt-confirm-modal-title';
+      titleEl.textContent = title;
+
+      const descEl = document.createElement('div');
+      descEl.className = 'pt-confirm-modal-desc';
+      descEl.textContent = message;
+
+      const actionsEl = document.createElement('div');
+      actionsEl.className = 'pt-confirm-modal-actions';
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'pt-btn';
+      cancelBtn.textContent = cancelText;
+      cancelBtn.setAttribute('data-pt-confirm-cancel', '1');
+
+      const okBtn = document.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = tone === 'danger' ? 'pt-btn pt-btn-danger' : 'pt-btn pt-btn-accent';
+      okBtn.textContent = confirmText;
+      okBtn.setAttribute('data-pt-confirm-ok', '1');
+
+      actionsEl.appendChild(cancelBtn);
+      actionsEl.appendChild(okBtn);
+      boxEl.appendChild(titleEl);
+      boxEl.appendChild(descEl);
+      boxEl.appendChild(actionsEl);
+      backdropEl.appendChild(boxEl);
+      rootEl.appendChild(backdropEl);
+      shadow.append(styleEl, rootEl);
+
+      confirmModal = { host, resolve };
+
+      for (const evtName of ['keydown', 'keyup', 'keypress']) {
+        boxEl.addEventListener(evtName, evt => { evt.stopPropagation?.(); });
+      }
+      boxEl.addEventListener('keydown', evt => {
+        if (evt.key === 'Escape') { evt.preventDefault?.(); closeConfirmModal(false); }
+      });
+      backdropEl.addEventListener('click', evt => {
+        if (evt.target === backdropEl) closeConfirmModal(false);
+      });
+      cancelBtn.addEventListener('click', () => closeConfirmModal(false));
+      okBtn.addEventListener('click', () => closeConfirmModal(true));
+
+      document.body.appendChild(host);
+      themeSync.register(host);
+      try { (tone === 'danger' ? cancelBtn : okBtn).focus?.(); } catch {}
+    });
+  }
+
   function renderDashboardOverlay({ partialRequestsOnly = false, resetScroll = false } = {}) {
     if (!dashboardOpen) {
       closeBridgePairingModal('');
+      closeConfirmModal(false);
       destroyMount(overlayMount);
       overlayMount = null;
       return;
@@ -2246,6 +2350,12 @@
       overlayMount.contentEl.addEventListener('click', onDashboardClick);
       overlayMount.contentEl.addEventListener('change', onDashboardChange);
       overlayMount.contentEl.addEventListener('input', onDashboardInput);
+      overlayMount.contentEl.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && e.target?.dataset?.t3TypoInput === 'fontFamilySans') {
+          e.preventDefault();
+          overlayMount?.contentEl?.querySelector('[data-pt-action="save-t3-typography-font"]')?.click();
+        }
+      });
       overlayMount.contentEl.addEventListener('toggle', e => {
         const key = e.target?.getAttribute?.('data-pt-details-key');
         if (!key) return;
@@ -2625,7 +2735,12 @@
     const bridgeRemovePeerEl = target.closest?.('[data-pt-bridge-remove-peer]');
     if (bridgeRemovePeerEl) {
       const peerId = bridgeRemovePeerEl.getAttribute('data-pt-bridge-remove-peer') || '';
-      if (peerId && window.confirm('将移除该远端配对节点及其凭据，是否继续？')) {
+      if (peerId && await openConfirmModal({
+        title: '移除远端配对节点',
+        message: '将移除该远端配对节点及其凭据，是否继续？',
+        confirmText: '确认移除',
+        tone: 'danger'
+      })) {
         try {
           await callRpc('removeRemoteBridgePeer', { peerId });
           delete remoteBridgeUi.peerTestStatus[peerId];
@@ -2736,7 +2851,12 @@
         return;
       }
       if (action === 'rotate-bridge-token') {
-        if (!window.confirm('重置后，所有使用旧配对码的远端电脑都将立即失效并需要重新配对，是否继续？')) return;
+        if (!await openConfirmModal({
+          title: '重置本机配对令牌',
+          message: '重置后，所有使用旧配对码的远端电脑都将立即失效并需要重新配对，是否继续？',
+          confirmText: '确认重置',
+          tone: 'danger'
+        })) return;
         try {
           await callRpc('rotateRemoteBridgeToken', {});
           await fetchOverlayStatus({ fresh: false });
@@ -2939,14 +3059,67 @@
         navigateToT3Settings('/settings/connections');
         return;
       }
-      if (action === 'relaunch-t3-privacy') {
-        if (!window.confirm('将优雅重启 T3 Code 以使隐私环境变量生效并自动重新吸附，是否继续？')) return;
+      if (action === 'relaunch-t3-privacy' || action === 'relaunch-t3-typography') {
+        const confirmed = await openConfirmModal({
+          title: action === 'relaunch-t3-typography' ? '重启 T3 Code 使字体配置生效' : '重启 T3 Code 使隐私规则生效',
+          message: action === 'relaunch-t3-typography'
+            ? '将优雅关闭当前 T3 Code 窗口并立即以吸附模式重新启动，以应用新的字体与显示配置（不会丢失已保存会话），是否继续？'
+            : '将优雅关闭当前 T3 Code 窗口并立即以吸附模式重新启动，以使隐私环境变量生效（不会丢失已保存会话），是否继续？',
+          confirmText: '立即重启',
+          cancelText: '取消',
+          tone: 'accent'
+        });
+        if (!confirmed) return;
         showOverlayToast('正在重启 T3 Code...');
         try {
           const res = await callRpc('relaunchT3', {});
           if (res?.ok === false) showOverlayToast(res.error || '重启 T3 Code 失败');
         } catch (err) {
           showOverlayToast(err?.message || '重启 T3 Code 失败');
+        }
+        return;
+      }
+      if (action === 'apply-t3-typography-codex') {
+        try {
+          const st = await callRpc('applyT3Typography', { preset: 'codex' });
+          if (st) {
+            if (lastStatus) lastStatus.t3Typography = st;
+            else lastStatus = { t3Typography: st };
+            renderDashboardOverlay();
+            showOverlayToast(st.restartRequired ? '已应用 Codex 风格，请重启 T3 Code 生效' : '已应用 Codex 风格');
+          }
+        } catch (err) {
+          showOverlayToast(err?.message || '应用 Codex 风格失败');
+        }
+        return;
+      }
+      if (action === 'reset-t3-typography') {
+        try {
+          const st = await callRpc('resetT3Typography', {});
+          if (st) {
+            if (lastStatus) lastStatus.t3Typography = st;
+            else lastStatus = { t3Typography: st };
+            renderDashboardOverlay();
+            showOverlayToast(st.restartRequired ? '已恢复 T3 默认字体设置，请重启 T3 Code 生效' : '已恢复 T3 默认字体设置');
+          }
+        } catch (err) {
+          showOverlayToast(err?.message || '恢复默认字体设置失败');
+        }
+        return;
+      }
+      if (action === 'save-t3-typography-font') {
+        const input = overlayMount?.contentEl?.querySelector('[data-t3-typo-input="fontFamilySans"]');
+        const fontFamilySans = String(input?.value || '').trim();
+        try {
+          const st = await callRpc('applyT3Typography', { fontFamilySans });
+          if (st) {
+            if (lastStatus) lastStatus.t3Typography = st;
+            else lastStatus = { t3Typography: st };
+            renderDashboardOverlay();
+            showOverlayToast(st.restartRequired ? '界面字体已保存，请重启 T3 Code 生效' : '界面字体已保存');
+          }
+        } catch (err) {
+          showOverlayToast(err?.message || '保存界面字体失败');
         }
         return;
       }
@@ -3080,6 +3253,25 @@
     }
     if (target?.dataset?.bridgeLoopback) {
       remoteBridgeUi.allowLoopbackTunnel = Boolean(target.checked);
+      return;
+    }
+    if (target?.dataset?.t3TypoSetting) {
+      const key = target.dataset.t3TypoSetting;
+      const payload = key === 'disableFontSmoothing'
+        ? { fontSmoothing: !Boolean(target.checked) }
+        : { [key]: Number(target.value) };
+      try {
+        const st = await callRpc('applyT3Typography', payload);
+        if (st) {
+          if (lastStatus) lastStatus.t3Typography = st;
+          else lastStatus = { t3Typography: st };
+          renderDashboardOverlay();
+          showOverlayToast(st.restartRequired ? '字体设置已保存，请重启 T3 Code 生效' : '字体设置已保存');
+        }
+      } catch (err) {
+        showOverlayToast(err?.message || '保存字体设置失败');
+        renderDashboardOverlay();
+      }
       return;
     }
     if (target?.dataset?.privacySetting) {
@@ -3405,6 +3597,11 @@
     if (!disposed) scheduleOverviewLayout();
   };
   const onKeyDown = e => {
+    if (e.key === 'Escape' && confirmModal) {
+      e.preventDefault();
+      closeConfirmModal(false);
+      return;
+    }
     if (e.key === 'Escape' && bridgeModal) {
       e.preventDefault();
       closeBridgePairingModal('');
@@ -3533,6 +3730,7 @@
       lastLiveThreadId = '';
       lastLiveTargetKey = '';
       closeBridgePairingModal('');
+      closeConfirmModal(false);
       closeSessionStatsPopover({ skipRender: true });
       closePtPopMenu();
       clearTimeout(pollTimer);

@@ -290,6 +290,8 @@ export function createHttpServer({
         '/api/t3/launch',
         '/api/t3/relaunch',
         '/api/t3/window-action',
+        '/api/t3/typography/apply',
+        '/api/t3/typography/reset',
         '/api/shutdown'
       ]);
       if (req.method === 'POST' && mutatingPaths.has(pathname)) {
@@ -314,7 +316,9 @@ export function createHttpServer({
           '/api/app-update/install': 'installAppUpdate',
           '/api/app-update/skip': 'skipAppUpdate',
           '/api/sync/multi-machine': 'triggerMultiMachineSync',
-          '/api/sync/multi-machine/clear-remote': 'clearRemoteSyncData'
+          '/api/sync/multi-machine/clear-remote': 'clearRemoteSyncData',
+          '/api/t3/typography/apply': 'applyT3Typography',
+          '/api/t3/typography/reset': 'resetT3Typography'
         }[pathname];
         if (action) {
           const body = await readJsonBody(req);

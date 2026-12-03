@@ -10,7 +10,7 @@ function loadSharedViews() {
   const src = readFileSync(new URL('../src/ui/shared-views.js', import.meta.url), 'utf8');
   const sandbox = {};
   runInNewContext(
-    `${src}\nthis.__exports = { renderSettingsViewHtml, renderEmbeddedSettingsHtml, renderDashboardHtml, renderMultiMachineSyncCardHtml, renderPrivacyGuardCardHtml, renderRemoteBridgeCardHtml, normalizeSettingsSection };`,
+    `${src}\nthis.__exports = { renderSettingsViewHtml, renderEmbeddedSettingsHtml, renderDashboardHtml, renderMultiMachineSyncCardHtml, renderPrivacyGuardCardHtml, renderT3TypographyCardHtml, renderRemoteBridgeCardHtml, normalizeSettingsSection };`,
     sandbox
   );
   return sandbox.__exports;
@@ -50,6 +50,13 @@ test('unified settings renders identical 4-tab structure for standalone and embe
     assert.match(html, /data-pt-settings-panel="sync"/);
     assert.match(html, /data-pt-settings-panel="system"/);
     assert.match(html, /data-pt-setting="launchT3OnStartup"[^>]*checked/);
+    assert.match(html, /data-pt-t3-typography-card="1"/);
+    assert.match(html, /data-pt-action="apply-t3-typography-codex"/);
+    assert.match(html, /data-pt-action="reset-t3-typography"/);
+    assert.match(html, /data-t3-typo-setting="disableFontSmoothing"/);
+    assert.match(html, /data-t3-typo-setting="fontSizeInterface"/);
+    assert.match(html, /data-t3-typo-setting="fontSizeCode"/);
+    assert.match(html, /data-t3-typo-input="fontFamilySans"/);
     assert.equal(html.includes('参考 Magpie'), false, 'should remove developer reference copy');
   }
 
@@ -139,6 +146,7 @@ test('fallback HTML and client bundle compile cleanly and preserve unified setti
   assert.match(fbHtml, /data-pt-theme-opt="light"/);
   assert.equal(fbHtml.includes("closest?.('[data-pt-theme]')"), false, 'theme button click delegation must not match <body data-pt-theme>');
   assert.match(fbHtml, /id="settings-privacy-guard-slot"/);
+  assert.match(fbHtml, /id="settings-t3-typography-slot"/);
   assert.match(fbHtml, /id="settings-remote-bridge-slot"/);
   assert.match(fbHtml, /id="settings-multi-machine-sync-slot"/);
   assert.match(fbHtml, /id="side-t3-launch-btn"/);
@@ -146,6 +154,9 @@ test('fallback HTML and client bundle compile cleanly and preserve unified setti
   assert.match(fbHtml, /data-t3-exe-input="1"/);
   assert.match(fbHtml, /data-pt-action="save-t3-exe"/);
   assert.equal(fbHtml.includes('参考 Magpie'), false);
+  assert.match(fbHtml, /function openConfirmDialog\(/);
+  assert.equal(fbHtml.includes("action: 'confirmRelaunchT3'"), false, 'standalone UI should use styled in-app confirm dialog instead of OS MessageBox');
+  assert.equal(/\bconfirm\(/.test(fbHtml), false, 'standalone UI should not fall back to native browser confirm()');
 
   const scriptMatch = fbHtml.match(/<script>\s*([\s\S]*?)<\/script>\s*<\/body>/);
   assert.ok(scriptMatch && scriptMatch[1]);
@@ -154,4 +165,6 @@ test('fallback HTML and client bundle compile cleanly and preserve unified setti
   const bundle = buildClientBundle({ version: '0.1.12', transport: 'cdp' });
   assert.doesNotThrow(() => new Function(bundle));
   assert.match(bundle, /syncSettingsTabsDom/);
+  assert.match(bundle, /function openConfirmModal\(/);
+  assert.equal(bundle.includes('window.confirm('), false, 'embedded UI should use styled Shadow DOM confirm modal instead of OS confirm()');
 });

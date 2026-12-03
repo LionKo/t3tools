@@ -2372,7 +2372,16 @@ namespace T3ToolsTray
                     true
                 ));
             }
-            entries.Add(FluentTrayMenuEntry.Item("检查更新", "\uE896", delegate { TriggerAppUpdateCheck(); }));
+            if (_t3WindowHidden || _cdpConnected || _t3UiRunning)
+            {
+                entries.Add(FluentTrayMenuEntry.Item(
+                    "退出 T3 Code",
+                    "\uE8BB",
+                    delegate { QuitT3CodeGracefully(); },
+                    false,
+                    true
+                ));
+            }
             entries.Add(FluentTrayMenuEntry.Item(
                 "重启",
                 "\uE72C",

@@ -331,3 +331,16 @@ test('settings views render closeT3ToTray toggle in both standalone and embedded
   );
   assert.match(embeddedOn, /data-pt-setting="closeT3ToTray"\s+checked/);
 });
+
+test('tray context menu omits check-update and exposes graceful quit T3 Code entry', () => {
+  const traySrc = readFileSync(new URL('../src/win-tray/T3ToolsTray.cs', import.meta.url), 'utf8');
+  const start = traySrc.indexOf('private void ShowFluentTrayMenu(');
+  assert.notEqual(start, -1);
+  const end = traySrc.indexOf('private void StartIpcListener()', start);
+  assert.notEqual(end, -1);
+  const menuBody = traySrc.slice(start, end);
+
+  assert.doesNotMatch(menuBody, /"检查更新"/);
+  assert.match(menuBody, /"退出 T3 Code"/);
+  assert.match(menuBody, /QuitT3CodeGracefully\(\)/);
+});

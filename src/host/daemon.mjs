@@ -17,6 +17,7 @@ import { createCdpHost, readT3ServerOrigin } from './cdp-host.mjs';
 import { createHttpServer } from './http-server.mjs';
 import { createAppUpdater } from './app-updater.mjs';
 import { createPrivacyGuard } from './privacy-guard.mjs';
+import { createT3TypographyManager } from './t3-typography.mjs';
 import {
   inspectShortcuts,
   inspectShortcutsAsync,
@@ -138,6 +139,7 @@ export async function startDaemon({
   enableAppUpdateCheck = enableRemoteUpdateCheck,
   appUpdateOptions = {},
   privacyGuardOptions = {},
+  t3TypographyOptions = {},
   deferInitialSync = false,
   onAutoExit = null,
   onShutdownRequest = null
@@ -159,6 +161,10 @@ export async function startDaemon({
     paths: ctx.paths,
     settings: ctx.settings,
     ...privacyGuardOptions
+  });
+  const t3Typography = createT3TypographyManager({
+    paths: ctx.paths,
+    ...t3TypographyOptions
   });
   const cfg = ctx.settings.get();
   const port = Number.isInteger(portOverride) ? portOverride : (cfg.port || 17373);
@@ -734,6 +740,7 @@ export async function startDaemon({
       runtimeUpdates: ctx.engine.getRuntimeUpdates(now),
       appUpdate: appUpdater.getStatus(),
       privacyGuard: privacyGuard.getStatus({ cdpStatus, fresh, pendingApply: privacyApplyPending }),
+      t3Typography: t3Typography.getStatus(),
       multiMachineSync: ctx.folderSync.getStatus(now),
       todayUsage: ctx.engine.getTodayUsageSummary(now),
       sidebarUsage: ctx.engine.getSidebarUsageSummary(now, { preset: settings.sidebarUsageRange }),
@@ -862,6 +869,12 @@ export async function startDaemon({
         t.unref?.();
         return { ok: true, accepted: true, message: '已开始异步重启 T3 Code' };
       }
+      case 'getT3Typography':
+        return t3Typography.getStatus();
+      case 'applyT3Typography':
+        return t3Typography.applyPatch(params || {});
+      case 'resetT3Typography':
+        return t3Typography.resetToDefault();
       case 'forceSync':
         ctx.engine.syncAll({ force: true, includeFolderSync: false });
         await ctx.folderSync.syncAsync({ force: true });
@@ -1143,6 +1156,7 @@ export async function startDaemon({
     httpServer,
     appUpdater,
     privacyGuard,
+    t3Typography,
     handleRpc,
     launchT3: runLaunchT3Async,
     getStatus: getDaemonStatus,

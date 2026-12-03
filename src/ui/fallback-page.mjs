@@ -224,6 +224,59 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
       color: var(--pt-muted, #9ca3af);
     }
 
+    /* Unified in-app confirmation modal */
+    .pt-confirm-backdrop {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgba(0, 0, 0, 0.56);
+      backdrop-filter: blur(4px);
+      z-index: 99999;
+      animation: pt-confirm-fade 120ms ease-out;
+    }
+    @keyframes pt-confirm-fade {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    .pt-confirm-box {
+      width: min(420px, 100%);
+      border-radius: 12px;
+      background: var(--pt-card, #14161b);
+      color: var(--pt-fg, #f3f4f6);
+      border: 1px solid var(--pt-border, rgba(255, 255, 255, 0.14));
+      box-shadow: var(--pt-shadow, 0 14px 36px rgba(0, 0, 0, 0.5));
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      animation: pt-confirm-pop 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    @keyframes pt-confirm-pop {
+      from { opacity: 0; transform: translateY(4px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .pt-confirm-title {
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1.4;
+    }
+    .pt-confirm-desc {
+      font-size: 12px;
+      color: var(--pt-muted, #9ca3af);
+      line-height: 1.6;
+      white-space: pre-line;
+    }
+    .pt-confirm-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 6px;
+    }
+
     /* Custom subtle scrollbars */
     ::-webkit-scrollbar { width: 7px; height: 7px; }
     ::-webkit-scrollbar-track { background: transparent; }
@@ -610,6 +663,101 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         shellToastEl.textContent = msg || '';
         clearTimeout(toastTimer);
         if (msg) toastTimer = setTimeout(() => { shellToastEl.textContent = ''; }, 3200);
+      }
+
+      let activeConfirmModal = null;
+      function closeConfirmDialog(result = false) {
+        if (!activeConfirmModal) return;
+        const cur = activeConfirmModal;
+        activeConfirmModal = null;
+        try { cur.backdrop.remove(); } catch {}
+        try { cur.resolve(Boolean(result)); } catch {}
+      }
+
+      function openConfirmDialog({
+        title = '请确认操作',
+        message = '',
+        confirmText = '确认',
+        cancelText = '取消',
+        tone = 'accent'
+      } = {}) {
+        closeConfirmDialog(false);
+        return new Promise(resolve => {
+          const backdrop = document.createElement('div');
+          backdrop.className = 'pt-confirm-backdrop';
+          backdrop.setAttribute('data-pt-confirm-modal', '1');
+          const box = document.createElement('div');
+          box.className = 'pt-confirm-box';
+          box.setAttribute('role', 'dialog');
+          box.setAttribute('aria-modal', 'true');
+
+          const titleEl = document.createElement('div');
+          titleEl.className = 'pt-confirm-title';
+          titleEl.textContent = title;
+
+          const descEl = document.createElement('div');
+          descEl.className = 'pt-confirm-desc';
+          descEl.textContent = message;
+
+          const actionsEl = document.createElement('div');
+          actionsEl.className = 'pt-confirm-actions';
+
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'pt-btn';
+          cancelBtn.textContent = cancelText;
+          cancelBtn.setAttribute('data-pt-confirm-cancel', '1');
+
+          const okBtn = document.createElement('button');
+          okBtn.type = 'button';
+          okBtn.className = tone === 'danger' ? 'pt-btn pt-btn-danger' : 'pt-btn pt-btn-accent';
+          okBtn.textContent = confirmText;
+          okBtn.setAttribute('data-pt-confirm-ok', '1');
+
+          actionsEl.appendChild(cancelBtn);
+          actionsEl.appendChild(okBtn);
+          box.appendChild(titleEl);
+          box.appendChild(descEl);
+          box.appendChild(actionsEl);
+          backdrop.appendChild(box);
+
+          activeConfirmModal = { backdrop, resolve };
+
+          backdrop.addEventListener('click', ev => {
+            if (ev.target === backdrop) closeConfirmDialog(false);
+          });
+          cancelBtn.addEventListener('click', () => closeConfirmDialog(false));
+          okBtn.addEventListener('click', () => closeConfirmDialog(true));
+
+          document.body.appendChild(backdrop);
+          try { (tone === 'danger' ? cancelBtn : okBtn).focus(); } catch {}
+        });
+      }
+
+      async function performRelaunchT3({
+        title = '重启 T3 Code',
+        message = '将优雅重启 T3 Code 并自动重新吸附（不会丢失已保存会话），是否继续？',
+        confirmText = '立即重启',
+        toastText = '正在重启 T3 Code 并等待自动吸附...'
+      } = {}) {
+        if (t3LaunchBusy) return false;
+        const confirmed = await openConfirmDialog({ title, message, confirmText, cancelText: '取消', tone: 'accent' });
+        if (!confirmed) return false;
+        t3LaunchBusy = true;
+        renderShellStatus();
+        showToast(toastText);
+        try {
+          const res = await postApi('/api/t3/relaunch', {}).catch(() => null);
+          if (!res?.ok) {
+            showToast(res?.error || '重启 T3 Code 失败');
+            return false;
+          }
+          setTimeout(() => { fetchStatus({ fresh: true }); }, 2500);
+          return true;
+        } finally {
+          t3LaunchBusy = false;
+          renderShellStatus();
+        }
       }
 
       async function postApi(path, body = {}) {
@@ -1273,7 +1421,12 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         const bridgeRemovePeerBtn = target.closest?.('[data-pt-bridge-remove-peer]');
         if (bridgeRemovePeerBtn) {
           const peerId = bridgeRemovePeerBtn.getAttribute('data-pt-bridge-remove-peer') || '';
-          if (peerId && confirm('将移除该远端配对节点及其凭据，是否继续？')) {
+          if (peerId && await openConfirmDialog({
+            title: '移除远端配对节点',
+            message: '将移除该远端配对节点及其凭据，是否继续？',
+            confirmText: '确认移除',
+            tone: 'danger'
+          })) {
             const res = await postApi('/api/remote-bridge/peers/remove', { peerId }).catch(() => null);
             if (res?.ok) {
               delete remoteBridgeUi.peerTestStatus[peerId];
@@ -1367,7 +1520,12 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           return;
         }
         if (act === 'rotate-bridge-token') {
-          if (!confirm('重置后，所有使用旧配对码的远端电脑都将立即失效并需要重新配对，是否继续？')) return;
+          if (!await openConfirmDialog({
+            title: '重置本机配对令牌',
+            message: '重置后，所有使用旧配对码的远端电脑都将立即失效并需要重新配对，是否继续？',
+            confirmText: '确认重置',
+            tone: 'danger'
+          })) return;
           const res = await postApi('/api/remote-bridge/rotate-token', {}).catch(() => null);
           if (res?.ok) {
             await fetchStatus();
@@ -1471,7 +1629,12 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           return;
         }
         if (act === 'clear-remote-sync') {
-          if (!confirm('将清空本机已导入的远端电脑统计缓存（不影响本机数据与同步目录文件），是否继续？')) return;
+          if (!await openConfirmDialog({
+            title: '清除远端同步缓存',
+            message: '将清空本机已导入的远端电脑统计缓存（不影响本机数据与同步目录文件），是否继续？',
+            confirmText: '确认清除',
+            tone: 'danger'
+          })) return;
           const res = await postApi('/api/sync/multi-machine/clear-remote', {});
           if (state.machine !== 'all' && state.machine !== 'local') state.machine = 'all';
           await Promise.all([fetchStatus(), fetchDash()]);
@@ -1580,13 +1743,49 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           showToast(res?.ok ? '快捷方式调试参数已就绪' : (res?.error || '快捷方式配置失败'));
           return;
         }
-        if (act === 'relaunch-t3-privacy') {
-          if (hasWebViewBridge) {
-            postHostMessage({ action: 'confirmRelaunchT3' });
-          } else if (confirm('将优雅重启 T3 Code 以使隐私环境变量生效并自动吸附，是否继续？')) {
-            showToast('正在重启 T3 Code...');
-            await postApi('/api/t3/relaunch', {}).catch(() => {});
-            setTimeout(() => { fetchStatus(); }, 2500);
+        if (act === 'relaunch-t3-privacy' || act === 'relaunch-t3-typography') {
+          await performRelaunchT3({
+            title: act === 'relaunch-t3-typography' ? '重启 T3 Code 使字体配置生效' : '重启 T3 Code 使隐私规则生效',
+            message: act === 'relaunch-t3-typography'
+              ? '将优雅关闭当前 T3 Code 窗口并立即以吸附模式重新启动，以应用新的字体与显示配置（不会丢失已保存会话），是否继续？'
+              : '将优雅关闭当前 T3 Code 窗口并立即以吸附模式重新启动，以使隐私环境变量生效（不会丢失已保存会话），是否继续？',
+            confirmText: '立即重启',
+            toastText: '正在重启 T3 Code 并等待自动吸附...'
+          });
+          return;
+        }
+        if (act === 'apply-t3-typography-codex') {
+          const res = await postApi('/api/t3/typography/apply', { preset: 'codex' }).catch(() => null);
+          if (res?.ok && res.data) {
+            statusData = { ...(statusData || {}), t3Typography: res.data };
+            renderShellStatus({ forceSettings: true });
+            showToast(res.data.restartRequired ? '已应用 Codex 风格，请重启 T3 Code 生效' : '已应用 Codex 风格');
+          } else {
+            showToast(res?.error || '应用 Codex 风格失败');
+          }
+          return;
+        }
+        if (act === 'reset-t3-typography') {
+          const res = await postApi('/api/t3/typography/reset', {}).catch(() => null);
+          if (res?.ok && res.data) {
+            statusData = { ...(statusData || {}), t3Typography: res.data };
+            renderShellStatus({ forceSettings: true });
+            showToast(res.data.restartRequired ? '已恢复 T3 默认字体设置，请重启 T3 Code 生效' : '已恢复 T3 默认字体设置');
+          } else {
+            showToast(res?.error || '恢复默认字体设置失败');
+          }
+          return;
+        }
+        if (act === 'save-t3-typography-font') {
+          const input = viewSettingsEl?.querySelector('[data-t3-typo-input="fontFamilySans"]');
+          const fontFamilySans = String(input?.value || '').trim();
+          const res = await postApi('/api/t3/typography/apply', { fontFamilySans }).catch(() => null);
+          if (res?.ok && res.data) {
+            statusData = { ...(statusData || {}), t3Typography: res.data };
+            renderShellStatus({ forceSettings: true });
+            showToast(res.data.restartRequired ? '界面字体已保存，请重启 T3 Code 生效' : '界面字体已保存');
+          } else {
+            showToast(res?.error || '保存界面字体失败');
           }
           return;
         }
@@ -1641,22 +1840,12 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
             return;
           }
           if (mode === 'relaunch') {
-            if (hasWebViewBridge) {
-              postHostMessage({ action: 'confirmRelaunchT3' });
-            } else if (confirm('将优雅重启 T3 Code 并自动吸附，是否继续？')) {
-              if (t3LaunchBusy) return;
-              t3LaunchBusy = true;
-              renderShellStatus();
-              showToast('正在重启 T3 Code 并吸附...');
-              try {
-                const res = await postApi('/api/t3/relaunch', {}).catch(() => null);
-                if (!res?.ok) showToast(res?.error || '重启 T3 Code 失败');
-                else setTimeout(() => { fetchStatus({ fresh: true }); }, 2500);
-              } finally {
-                t3LaunchBusy = false;
-                renderShellStatus();
-              }
-            }
+            await performRelaunchT3({
+              title: '重启 T3 Code 并吸附',
+              message: '将优雅关闭当前 T3 Code 主窗口并立即以吸附模式重新启动（不会丢失已保存会话），是否继续？',
+              confirmText: '重启并吸附',
+              toastText: '正在重启 T3 Code 并吸附...'
+            });
             return;
           }
           if (mode === 'launch') {
@@ -1664,6 +1853,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
             t3LaunchBusy = true;
             renderShellStatus();
             showToast('正在以吸附模式启动 T3 Code...');
+            let needsRestartPrompt = false;
             try {
               const res = await postApi('/api/t3/launch', {}).catch(() => null);
               if (res?.ok) {
@@ -1671,20 +1861,21 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
                 setTimeout(() => { fetchStatus({ fresh: true }); }, 1200);
                 setTimeout(() => { fetchStatus({ fresh: true }); }, 2800);
               } else if (res?.code === 'needs_restart') {
-                if (hasWebViewBridge) {
-                  postHostMessage({ action: 'confirmRelaunchT3' });
-                } else if (confirm('检测到 T3 Code 正在运行但未开启调试端口，是否优雅重启并吸附？')) {
-                  showToast('正在重启 T3 Code 并吸附...');
-                  const r2 = await postApi('/api/t3/relaunch', {}).catch(() => null);
-                  if (!r2?.ok) showToast(r2?.error || '重启 T3 Code 失败');
-                  else setTimeout(() => { fetchStatus({ fresh: true }); }, 2500);
-                }
+                needsRestartPrompt = true;
               } else {
                 showToast(res?.error || '启动 T3 Code 失败');
               }
             } finally {
               t3LaunchBusy = false;
               renderShellStatus();
+            }
+            if (needsRestartPrompt) {
+              await performRelaunchT3({
+                title: '重启 T3 Code 并吸附',
+                message: '检测到 T3 Code 正在运行但未开启调试端口。\\n\\n将优雅关闭当前 T3 Code 主窗口并立即以吸附模式重新启动（不会丢失已保存会话），是否继续？',
+                confirmText: '重启并吸附',
+                toastText: '正在重启 T3 Code 并吸附...'
+              });
             }
           }
           return;
@@ -1814,6 +2005,22 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           remoteBridgeUi.allowLoopbackTunnel = Boolean(e.target.checked);
           return;
         }
+        if (e.target.dataset.t3TypoSetting) {
+          const key = e.target.dataset.t3TypoSetting;
+          const payload = key === 'disableFontSmoothing'
+            ? { fontSmoothing: !Boolean(e.target.checked) }
+            : { [key]: Number(e.target.value) };
+          const res = await postApi('/api/t3/typography/apply', payload).catch(() => null);
+          if (res?.ok && res.data) {
+            statusData = { ...(statusData || {}), t3Typography: res.data };
+            renderShellStatus({ forceSettings: true });
+            showToast(res.data.restartRequired ? '字体设置已保存，请重启 T3 Code 生效' : '字体设置已保存');
+          } else {
+            showToast(res?.error || '保存字体设置失败');
+            renderShellStatus({ forceSettings: true });
+          }
+          return;
+        }
         if (e.target.dataset.privacySetting) {
           const key = e.target.dataset.privacySetting;
           const value = Boolean(e.target.checked);
@@ -1933,6 +2140,16 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
       });
 
       document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && activeConfirmModal) {
+          e.preventDefault();
+          closeConfirmDialog(false);
+          return;
+        }
+        if (e.key === 'Enter' && e.target?.dataset?.t3TypoInput === 'fontFamilySans') {
+          e.preventDefault();
+          viewSettingsEl?.querySelector('[data-pt-action="save-t3-typography-font"]')?.click();
+          return;
+        }
         if (e.key === 'Escape' && !e.defaultPrevented) {
           if (closePtPopMenu()) { e.preventDefault(); return; }
           if (activeView === 'requests' && state.detailId) {
