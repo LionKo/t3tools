@@ -1759,7 +1759,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           if (res?.ok && res.data) {
             statusData = { ...(statusData || {}), t3Typography: res.data };
             renderShellStatus({ forceSettings: true });
-            showToast(res.data.restartRequired ? '已应用 Codex 风格，请重启 T3 Code 生效' : '已应用 Codex 风格');
+            showToast(res.data.restartRequired ? '已应用 Codex 风格，请重启 T3 Code 生效' : (res.data.liveSynced ? '已应用 Codex 风格并实时生效' : '已应用 Codex 风格'));
           } else {
             showToast(res?.error || '应用 Codex 风格失败');
           }
@@ -1770,7 +1770,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           if (res?.ok && res.data) {
             statusData = { ...(statusData || {}), t3Typography: res.data };
             renderShellStatus({ forceSettings: true });
-            showToast(res.data.restartRequired ? '已恢复 T3 默认字体设置，请重启 T3 Code 生效' : '已恢复 T3 默认字体设置');
+            showToast(res.data.restartRequired ? '已恢复 T3 默认字体设置，请重启 T3 Code 生效' : (res.data.liveSynced ? '已恢复 T3 默认字体设置并实时生效' : '已恢复 T3 默认字体设置'));
           } else {
             showToast(res?.error || '恢复默认字体设置失败');
           }
@@ -1783,7 +1783,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           if (res?.ok && res.data) {
             statusData = { ...(statusData || {}), t3Typography: res.data };
             renderShellStatus({ forceSettings: true });
-            showToast(res.data.restartRequired ? '界面字体已保存，请重启 T3 Code 生效' : '界面字体已保存');
+            showToast(res.data.restartRequired ? '界面字体已保存，请重启 T3 Code 生效' : (res.data.liveSynced ? '界面字体已保存并实时生效' : '界面字体已保存'));
           } else {
             showToast(res?.error || '保存界面字体失败');
           }
@@ -2052,7 +2052,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           if (res?.ok && res.data) {
             statusData = { ...(statusData || {}), t3Typography: res.data };
             renderShellStatus({ forceSettings: true });
-            showToast(res.data.restartRequired ? '字体设置已保存，请重启 T3 Code 生效' : '字体设置已保存');
+            showToast(res.data.restartRequired ? '字体设置已保存，请重启 T3 Code 生效' : (res.data.liveSynced ? '字体设置已保存并实时生效' : '字体设置已保存'));
           } else {
             showToast(res?.error || '保存字体设置失败');
             renderShellStatus({ forceSettings: true });

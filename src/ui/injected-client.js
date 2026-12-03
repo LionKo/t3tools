@@ -3089,7 +3089,7 @@
             if (lastStatus) lastStatus.t3Typography = st;
             else lastStatus = { t3Typography: st };
             renderDashboardOverlay();
-            showOverlayToast(st.restartRequired ? '已应用 Codex 风格，请重启 T3 Code 生效' : '已应用 Codex 风格');
+            showOverlayToast(st.restartRequired ? '已应用 Codex 风格，请重启 T3 Code 生效' : (st.liveSynced ? '已应用 Codex 风格并实时生效' : '已应用 Codex 风格'));
           }
         } catch (err) {
           showOverlayToast(err?.message || '应用 Codex 风格失败');
@@ -3103,7 +3103,7 @@
             if (lastStatus) lastStatus.t3Typography = st;
             else lastStatus = { t3Typography: st };
             renderDashboardOverlay();
-            showOverlayToast(st.restartRequired ? '已恢复 T3 默认字体设置，请重启 T3 Code 生效' : '已恢复 T3 默认字体设置');
+            showOverlayToast(st.restartRequired ? '已恢复 T3 默认字体设置，请重启 T3 Code 生效' : (st.liveSynced ? '已恢复 T3 默认字体设置并实时生效' : '已恢复 T3 默认字体设置'));
           }
         } catch (err) {
           showOverlayToast(err?.message || '恢复默认字体设置失败');
@@ -3119,7 +3119,7 @@
             if (lastStatus) lastStatus.t3Typography = st;
             else lastStatus = { t3Typography: st };
             renderDashboardOverlay();
-            showOverlayToast(st.restartRequired ? '界面字体已保存，请重启 T3 Code 生效' : '界面字体已保存');
+            showOverlayToast(st.restartRequired ? '界面字体已保存，请重启 T3 Code 生效' : (st.liveSynced ? '界面字体已保存并实时生效' : '界面字体已保存'));
           }
         } catch (err) {
           showOverlayToast(err?.message || '保存界面字体失败');
@@ -3316,7 +3316,7 @@
           if (lastStatus) lastStatus.t3Typography = st;
           else lastStatus = { t3Typography: st };
           renderDashboardOverlay();
-          showOverlayToast(st.restartRequired ? '字体设置已保存，请重启 T3 Code 生效' : '字体设置已保存');
+          showOverlayToast(st.restartRequired ? '字体设置已保存，请重启 T3 Code 生效' : (st.liveSynced ? '字体设置已保存并实时生效' : '字体设置已保存'));
         }
       } catch (err) {
         showOverlayToast(err?.message || '保存字体设置失败');

@@ -166,6 +166,7 @@ export async function startDaemon({
   });
   const t3Typography = createT3TypographyManager({
     paths: ctx.paths,
+    refreshLiveTargets: expectedValues => (cdpHost ? cdpHost.refreshClientSettings(expectedValues) : { totalTargets: 0, refreshedTargets: 0, failedTargets: 0 }),
     ...t3TypographyOptions
   });
   const antigravityRules = createAntigravityRulesManager({

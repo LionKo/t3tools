@@ -57,6 +57,7 @@ export function resolvePaths(overrides = {}) {
     remoteBridgeSecretsPath: join(pluginDataDir, 'remote-bridge-secrets.json'),
     stateDbPath: join(t3UserData, 'statev2.sqlite'),
     settingsPath: join(t3UserData, 'settings.json'),
+    clientSettingsPath: join(t3UserData, 'client-settings.json'),
     serverRuntimePath: join(t3UserData, 'server-runtime.json'),
     modelRatesPath: join(t3UserData, 'usage-model-rates.json'),
     t3LogsDir: join(t3UserData, 'logs'),

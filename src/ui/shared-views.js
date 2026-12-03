@@ -6207,7 +6207,7 @@ function renderT3TypographyCardHtml(statusData = null, { embedded = false, openD
   const corrupt = Boolean(st.corrupt);
   const restartRequired = Boolean(st.restartRequired);
   const lastError = String(st.lastError || '');
-  const settingsPath = String(st.settingsPath || '~/.t3/userdata/settings.json');
+  const settingsPath = String(st.settingsPath || '~/.t3/userdata/client-settings.json');
   const infoOpen = isSettingsDetailOpen(openDetails, 't3-typography-info');
 
   const statusBadge = (() => {
@@ -6219,8 +6219,8 @@ function renderT3TypographyCardHtml(statusData = null, { embedded = false, openD
   })();
 
   const summaryLine = (() => {
-    if (corrupt || lastError) return `异常：${lastError || 'T3 Code settings.json 格式异常'}`;
-    if (restartRequired) return '字体配置已写入 T3 Code settings.json，需重启一次 T3 Code 使修改生效。';
+    if (corrupt || lastError) return `异常：${lastError || 'T3 Code client-settings.json 格式异常'}`;
+    if (restartRequired) return '字体配置已写入 T3 Code client-settings.json，需重启一次 T3 Code 使修改生效。';
     if (preset === 'codex') return '当前已启用 Codex 精致预设（关闭灰度平滑 · 15px 界面 · 12px 代码 · Segoe UI）。';
     if (preset === 'custom') {
       const fontLabel = fontFamilySans || 'T3 默认（Inter Variable）';
@@ -6309,7 +6309,7 @@ function renderT3TypographyCardHtml(statusData = null, { embedded = false, openD
         <summary>写入位置与说明</summary>
         <div class="pt-settings-details-body">
           <div><strong>目标配置：</strong><span class="pt-mono">${esc(settingsPath)}</span></div>
-          <div>仅修改 <span class="pt-mono">fontSmoothing</span>、<span class="pt-mono">fontSizeInterface</span>、<span class="pt-mono">fontSizeCode</span>、<span class="pt-mono">fontFamilySans</span> 四个字段，保留 T3 Code 其余全部设置；随时可一键恢复默认。${embedded ? '若 T3 Code 正在运行，修改后请点击上方按钮重启使其生效。' : ''}</div>
+          <div>仅修改 <span class="pt-mono">fontSmoothing</span>、<span class="pt-mono">fontSizeInterface</span>、<span class="pt-mono">fontSizeCode</span>、<span class="pt-mono">fontFamilySans</span> 四个字段，保留 T3 Code 其余全部设置；随时可一键恢复默认。吸附状态下会自动通知 T3 Code 实时重载生效${embedded ? '，若未自动生效可点击上方按钮重启。' : '；未吸附时需重启一次 T3 Code 生效。'}</div>
         </div>
       </details>
     </div>

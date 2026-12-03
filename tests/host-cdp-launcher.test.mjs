@@ -333,6 +333,82 @@ test('createCdpHost isolates execution world, rejects untrusted context RPC, and
   }
 });
 
+test('createCdpHost refreshClientSettings triggers storage refresh on t3code://app targets and verifies applied styles', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3tools-cdp-typo-'));
+  try {
+    const devFile = join(dir, 'DevToolsActivePort');
+    writeFileSync(devFile, '45679\n/live\n');
+    const styleProps = new Map();
+    const docStyle = {
+      fontSize: '16px',
+      getPropertyValue: name => styleProps.get(name) || ''
+    };
+    const dispatched = [];
+    const mockClient = {
+      socket: { readyState: 1, addEventListener() {}, close() {} },
+      onEvent() {},
+      async send(method, params) {
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'top', url: 't3code://app/#/env/th1' } } };
+        if (method === 'Page.createIsolatedWorld') return { executionContextId: 42 };
+        if (method === 'Runtime.evaluate' && String(params.expression).includes('t3code:client-settings:v1')) {
+          assert.equal(params.contextId, 42);
+          assert.equal(params.awaitPromise, true);
+          const fn = new Function('window', 'document', 'location', 'StorageEvent', 'setTimeout', 'Date', 'return ' + params.expression);
+          const win = {
+            dispatchEvent(evt) {
+              dispatched.push(evt);
+              docStyle.fontSize = '15px';
+              styleProps.set('--font-size-code', '12px');
+              styleProps.set('--font-sans', '"Segoe UI", -apple-system, sans-serif');
+              styleProps.delete('-webkit-font-smoothing');
+            }
+          };
+          class FakeStorageEvent {
+            constructor(type, init) {
+              this.type = type;
+              this.key = init?.key ?? null;
+            }
+          }
+          const value = await fn(win, { documentElement: { style: docStyle } }, { protocol: 't3code:' }, FakeStorageEvent, setTimeout, Date);
+          return { result: { value } };
+        }
+        return { result: { value: true } };
+      }
+    };
+
+    const host = createCdpHost({
+      paths: { devToolsPortFile: devFile, electronUserDataCandidates: [dir], serverRuntimePath: '' },
+      buildClientBundle: () => 'globalThis.__t3Tools={version:"0.1.0",healthy:true};',
+      handleRpc: async () => ({}),
+      fetchImpl: async () => ({
+        ok: true,
+        json: async () => [{
+          id: 'desktop-1',
+          type: 'page',
+          title: 'T3 Code',
+          url: 't3code://app/#/env/th1',
+          webSocketDebuggerUrl: 'ws://127.0.0.1:45679/devtools/page/desktop-1'
+        }]
+      }),
+      connectImpl: async () => mockClient
+    });
+
+    await host.pollOnce();
+    const res = await host.refreshClientSettings({
+      fontSmoothing: false,
+      fontSizeInterface: 15,
+      fontSizeCode: 12,
+      fontFamilySans: 'Segoe UI'
+    });
+    assert.deepEqual(res, { totalTargets: 1, refreshedTargets: 1, failedTargets: 0 });
+    assert.equal(dispatched.length, 1);
+    assert.equal(dispatched[0].key, 't3code:client-settings:v1');
+    await host.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Tray debug-arg shortcut mode preserves original T3 Code exe target, is idempotent, and restores cleanly', () => {
   const dir = mkdtempSync(join(tmpdir(), 't3tools-argmode-'));
   try {

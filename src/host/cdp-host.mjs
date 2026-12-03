@@ -974,5 +974,102 @@ export function createCdpHost({
     return { appliedTargets };
   }
 
-  return { focusThread, start, stop, pollOnce, reattachNow, setEnabled, setBlockedUrls, syncCloseGuardState, allowCloseOnce, getStatus };
+  /**
+   * Ask attached T3 Code desktop windows (t3code://app) to reload client-settings.json
+   * from disk via T3 Code's native `t3code:client-settings:v1` storage refresh listener,
+   * and verify the expected typography styles actually land on document.documentElement.
+   */
+  async function refreshClientSettings(expectedTypography = null) {
+    const desktopTargets = [...clients.values()].filter(meta =>
+      meta?.client &&
+      Number.isInteger(meta.isolatedContextId) &&
+      meta.expectedOrigin === 't3code://app'
+    );
+    if (!desktopTargets.length) {
+      return { totalTargets: 0, refreshedTargets: 0, failedTargets: 0 };
+    }
+    function triggerAndVerify(expected) {
+      return new Promise(resolve => {
+        if (location.protocol !== 't3code:') {
+          resolve(false);
+          return;
+        }
+        const quoteFont = part => {
+          const t = String(part || '').trim();
+          if (!t) return '';
+          if (/^(['"]).*\1$/.test(t) || /^[a-zA-Z][a-zA-Z0-9-]*$/.test(t)) return t;
+          return '"' + t.replaceAll('"', '') + '"';
+        };
+        const formatSansPrefix = raw => {
+          const parts = String(raw || '').split(',').map(quoteFont).filter(Boolean);
+          return parts.length ? parts.join(', ') : '';
+        };
+        const matchesExpected = () => {
+          if (!expected || typeof expected !== 'object') return true;
+          const style = document.documentElement?.style;
+          if (!style) return false;
+          if (typeof expected.fontSizeInterface === 'number') {
+            if (style.fontSize !== `${expected.fontSizeInterface}px`) return false;
+          }
+          if (typeof expected.fontSizeCode === 'number') {
+            if (style.getPropertyValue('--font-size-code').trim() !== `${expected.fontSizeCode}px`) return false;
+          }
+          if (typeof expected.fontSmoothing === 'boolean') {
+            const actualSmoothing = style.getPropertyValue('-webkit-font-smoothing').trim().toLowerCase();
+            if (expected.fontSmoothing ? actualSmoothing !== 'antialiased' : actualSmoothing !== '') return false;
+          }
+          if (typeof expected.fontFamilySans === 'string') {
+            const actualSans = style.getPropertyValue('--font-sans').trim();
+            const prefix = formatSansPrefix(expected.fontFamilySans);
+            if (!prefix) {
+              if (actualSans !== '') return false;
+            } else {
+              const lowerActual = actualSans.toLowerCase();
+              const lowerPrefix = prefix.toLowerCase();
+              if (lowerActual !== lowerPrefix && !lowerActual.startsWith(lowerPrefix + ',')) return false;
+            }
+          }
+          return true;
+        };
+        try {
+          window.dispatchEvent(new StorageEvent('storage', { key: 't3code:client-settings:v1' }));
+        } catch {
+          resolve(false);
+          return;
+        }
+        const deadline = Date.now() + 700;
+        const poll = () => {
+          if (matchesExpected()) {
+            resolve(true);
+            return;
+          }
+          if (Date.now() >= deadline) {
+            resolve(false);
+            return;
+          }
+          setTimeout(poll, 30);
+        };
+        setTimeout(poll, 30);
+      });
+    }
+    const argJson = JSON.stringify(expectedTypography && typeof expectedTypography === 'object' ? expectedTypography : null);
+    const expression = `(${triggerAndVerify.toString()})(${argJson})`;
+    const results = await Promise.allSettled(desktopTargets.map(async meta => {
+      const res = await meta.client.send('Runtime.evaluate', {
+        contextId: meta.isolatedContextId,
+        expression,
+        awaitPromise: true,
+        returnByValue: true
+      });
+      return res?.result?.value === true;
+    }));
+    const refreshedTargets = results.filter(r => r.status === 'fulfilled' && r.value === true).length;
+    return {
+      totalTargets: desktopTargets.length,
+      refreshedTargets,
+      failedTargets: desktopTargets.length - refreshedTargets
+    };
+  }
+
+  return { focusThread, start, stop, pollOnce, reattachNow, setEnabled, setBlockedUrls, syncCloseGuardState, allowCloseOnce, refreshClientSettings, getStatus };
 }
