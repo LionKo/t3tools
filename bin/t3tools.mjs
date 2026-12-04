@@ -368,7 +368,13 @@ async function cmdSnapshot() {
       } : null,
       quotas: live.quotas.groups.map(g => ({
         accountId: g.accountId,
-        windows: g.windows.map(w => ({ label: w.label, remainingPercent: w.remainingPercent, resetsAtMs: w.resetsAtMs, source: w.source }))
+        windows: g.windows.map(w => ({
+          label: w.label,
+          remainingPercent: w.remainingPercent,
+          resetsAtMs: w.resetsAtMs,
+          source: w.source,
+          ...(w.forecast ? { forecast: w.forecast } : {})
+        }))
       })),
       weeklyRange: dash.range,
       kpis: dash.summary.kpis,

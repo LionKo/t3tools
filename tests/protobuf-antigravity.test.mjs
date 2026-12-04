@@ -363,3 +363,101 @@ test('decodeAntigravityGeneration & computeAntigravityRetryDelayMs accurately me
   assert.equal(computeAntigravityRetryDelayMs(decoded, new Map(), 1), 4000);
   assert.equal(computeAntigravityRetryDelayMs(decoded, fastSteps, 0), null);
 });
+
+test('antigravity readLiveContext exposes category children, TTFT series, context series, and compaction recovery', () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3tools-agy-live-'));
+  try {
+    const hash = antigravityInstanceHash('antigravity');
+    const convDir = join(dir, hash, 'antigravity-acp', 'conversations');
+    mkdirSync(convDir, { recursive: true });
+    const dbPath = join(convDir, 'conv-live.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+    `);
+
+    const makeGen = ({ stepIdx, inTok, cacheTok, outTok, ttftMs, streamMs, maxTok, groups }) => {
+      const usage = Buffer.concat([
+        pbVarint(2, inTok),
+        pbVarint(3, outTok),
+        pbVarint(5, cacheTok)
+      ]);
+      const breakdown = Buffer.concat(groups.map(g => {
+        const kids = (g.children || []).map(ch => pbBytes(5, Buffer.concat([pbBytes(1, ch.label), pbVarint(3, ch.tokens)])));
+        return pbBytes(1, Buffer.concat([pbBytes(1, g.label), pbVarint(4, g.tokens), ...kids]));
+      }));
+      const context = Buffer.concat([pbVarint(1, inTok + cacheTok), pbBytes(3, breakdown), pbVarint(4, maxTok)]);
+      const chat = Buffer.concat([
+        pbBytes(4, usage),
+        pbBytes(9, pbBytes(10, context)),
+        pbBytes(11, pbDuration(ttftMs)),
+        pbBytes(12, pbDuration(streamMs)),
+        pbBytes(21, 'Gemini 4 Neon (High)')
+      ]);
+      return Buffer.concat([pbBytes(1, chat), pbVarint(2, stepIdx)]);
+    };
+
+    const g1 = makeGen({
+      stepIdx: 1,
+      inTok: 120_000,
+      cacheTok: 0,
+      outTok: 400,
+      ttftMs: 2800,
+      streamMs: 2000,
+      maxTok: 500_000,
+      groups: [{ label: 'Conversation', tokens: 120_000 }]
+    });
+    const g2 = makeGen({
+      stepIdx: 3,
+      inTok: 4_000,
+      cacheTok: 36_000,
+      outTok: 500,
+      ttftMs: 950,
+      streamMs: 2500,
+      maxTok: 500_000,
+      groups: [
+        {
+          label: 'System Prompt',
+          tokens: 15_000,
+          children: [
+            { label: 'Core Rules', tokens: 10_000 },
+            { label: 'Tools', tokens: 5_000 }
+          ]
+        },
+        { label: 'Conversation', tokens: 25_000 }
+      ]
+    });
+
+    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, g1);
+    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(1, g2);
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(1, 15, pbBytes(1, pbDuration(1796000000000)));
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(2, 23, pbBytes(1, pbDuration(1796000010000)));
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(3, 15, pbBytes(1, pbDuration(1796000020000)));
+    db.close();
+
+    const adapter = createAntigravityAdapter({
+      paths: { t3AntigravityProvidersDir: dir },
+      store: null,
+      pricing: null,
+      t3State: { readProviderInstances: () => new Map(), readThreadIndex: () => ({ nativeToThread: new Map() }) }
+    });
+    const liveCtx = adapter.readLiveContext('antigravity', 'conv-live');
+    assert.ok(liveCtx);
+    assert.equal(liveCtx.usedTokens, 40_000);
+    assert.equal(liveCtx.maxTokens, 500_000);
+    assert.equal(liveCtx.compactions, 1);
+    assert.equal(liveCtx.categories.length, 2);
+    assert.equal(liveCtx.categories[0].label, 'Conversation');
+    assert.equal(liveCtx.categories[1].label, 'System Prompt');
+    assert.equal(liveCtx.categories[1].children.length, 2);
+    assert.equal(liveCtx.categories[1].children[0].label, 'Core Rules');
+    assert.equal(liveCtx.sessionStats.ttftSeries.length, 2);
+    assert.equal(liveCtx.sessionStats.contextSeries.length, 2);
+    assert.equal(liveCtx.sessionStats.lastCompaction.beforeTokens, 120_000);
+    assert.equal(liveCtx.sessionStats.lastCompaction.afterTokens, 40_000);
+    assert.equal(liveCtx.sessionStats.lastCompaction.freedTokens, 80_000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

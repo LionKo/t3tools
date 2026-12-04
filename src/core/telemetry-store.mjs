@@ -708,6 +708,22 @@ function initializeStore(db, dbPath = '') {
     FROM requests
     WHERE is_remote = 0 AND billing_ts_ms >= ? AND billing_ts_ms <= ?
   `);
+  const accountModelUsageInRangeStmt = db.prepare(`
+    SELECT
+      account_id,
+      provider_driver,
+      model_id,
+      model_raw,
+      is_remote,
+      COUNT(*) AS requests,
+      SUM(CASE WHEN cost_usd IS NOT NULL THEN 1 ELSE 0 END) AS priced_requests,
+      COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS cost_usd,
+      COALESCE(SUM(COALESCE(input_tokens, 0) + COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0) + COALESCE(output_tokens, 0)), 0) AS total_tokens,
+      MAX(billing_ts_ms) AS max_billing_ts_ms
+    FROM requests
+    WHERE account_id = ? AND billing_ts_ms >= ? AND billing_ts_ms <= ?
+    GROUP BY account_id, provider_driver, model_id, model_raw, is_remote
+  `);
   const allQuotasStmt = db.prepare('SELECT * FROM quota_snapshots ORDER BY account_id, kind, window_id');
 
   const dataVersion = db.prepare('PRAGMA data_version');
@@ -1676,6 +1692,26 @@ function initializeStore(db, dbPath = '') {
     };
   }
 
+  function getAccountModelUsageInRange(accountId, startMs, endMs) {
+    const rows = accountModelUsageInRangeStmt.all(
+      String(accountId || ''),
+      Math.trunc(startMs || 0),
+      Math.trunc(endMs || Date.now())
+    );
+    return rows.map(r => ({
+      accountId: r.account_id,
+      providerDriver: r.provider_driver,
+      modelId: r.model_id,
+      modelRaw: r.model_raw,
+      isRemote: Boolean(r.is_remote),
+      requests: Number(r.requests) || 0,
+      pricedRequests: Number(r.priced_requests) || 0,
+      costUsd: Number(r.cost_usd) || 0,
+      totalTokens: Number(r.total_tokens) || 0,
+      maxBillingTsMs: Number.isFinite(r.max_billing_ts_ms) ? r.max_billing_ts_ms : null
+    }));
+  }
+
   function exportLockKey(scopeKey) {
     const base = dbPath && dbPath !== ':memory:' ? resolve(dbPath) : ':memory:';
     const normBase = process.platform === 'win32' ? base.toLowerCase() : base;
@@ -1828,6 +1864,7 @@ function initializeStore(db, dbPath = '') {
     listRecentRequestsForThread,
     listQuotaSnapshots,
     getRangeUsageSummary,
+    getAccountModelUsageInRange,
     close
   };
 }

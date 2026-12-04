@@ -2,6 +2,7 @@ import { createErrorAlerts, isCanceledRequest } from './error-alerts.mjs';
 import { buildErrorInsights, isErrorResolved } from './error-insights.mjs';
 import { buildRequestLedger } from './request-ledger.mjs';
 import { resolveDateRange } from './weekly-window.mjs';
+import { attachQuotaForecasts, summarizePoolUsageForWindow } from './quota-forecast.mjs';
 import { detectCacheAnomalies } from './cache-anomalies.mjs';
 import { build53WeekHeatmap, formatLocalDay, summarizeAnalytics } from './heatmap-health.mjs';
 import { computeTurnCacheHit, isUsageStale, summarizeSessionStats, summarizeThreadUsageMetrics } from './usage-metrics.mjs';
@@ -102,6 +103,43 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
   let sidebarUntil = 0;
   let cachedSidebarAtMs = 0;
   let cachedSidebarUsage = { preset: 'today', day: '', costUsd: 0, totalTokens: 0, requests: 0 };
+  let quotaModelUsageCacheRev = -1;
+  const quotaModelUsageCache = new Map();
+
+  function enrichQuotasWithForecasts(quotas, now = Date.now()) {
+    if (!quotas || !Array.isArray(quotas.groups) || !quotas.groups.length) return quotas;
+    const rev = store.getRevision();
+    if (rev !== quotaModelUsageCacheRev) {
+      quotaModelUsageCache.clear();
+      quotaModelUsageCacheRev = rev;
+    }
+    const hasIndexedAccountQuery = typeof store.getAccountModelUsageInRange === 'function';
+    let fallbackRows = null;
+
+    return attachQuotaForecasts(
+      quotas,
+      (w, { cycleStartMs, endMs, singleWeeklyPoolForAccount }) => {
+        if (hasIndexedAccountQuery) {
+          const bucket = Math.floor(endMs / 15000);
+          const key = `${w.accountId}|${cycleStartMs}|${bucket}`;
+          let modelRows = quotaModelUsageCache.get(key);
+          if (!modelRows) {
+            modelRows = store.getAccountModelUsageInRange(w.accountId, cycleStartMs, endMs);
+            quotaModelUsageCache.set(key, modelRows);
+            if (quotaModelUsageCache.size > 64) {
+              quotaModelUsageCache.delete(quotaModelUsageCache.keys().next().value);
+            }
+          }
+          return summarizePoolUsageForWindow(modelRows, w, { cycleStartMs, endMs, singleWeeklyPoolForAccount });
+        }
+        if (fallbackRows === null) {
+          fallbackRows = cachedRev === rev ? cachedAllRequests : store.listAllRequests();
+        }
+        return summarizePoolUsageForWindow(fallbackRows, w, { cycleStartMs, endMs, singleWeeklyPoolForAccount });
+      },
+      { now }
+    );
+  }
 
   function computeRangeUsage(startMs, maxMs, poolMatch = null, { localOnly = false } = {}) {
     if (!poolMatch && typeof store.getRangeUsageSummary === 'function') {
@@ -494,7 +532,7 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
   function readThreadSnapshot(requestedThreadId, { now, allowFallback }) {
     syncAll({ nonBlocking: true });
     const execution = t3State.readThreadExecution(requestedThreadId, now, { allowFallback });
-    const quotas = quotaAdapter.readAllQuotas(now);
+    const quotas = enrichQuotasWithForecasts(quotaAdapter.readAllQuotas(now), now);
 
     let liveContext = null;
     if (execution && !execution.unresolved) {
@@ -523,8 +561,10 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
           const sameSessionRows = recentRows.filter(r => r.nativeSessionId === hit.nativeSessionId);
           const usageSummary = summarizeThreadUsageMetrics(sameSessionRows, { now, lastRequestAtMs: hit.timestampMs });
           const turnCacheHit = computeTurnCacheHit(sameSessionRows, { newestFirst: true });
+          const fallbackCompactions = sameSessionRows.reduce((acc, r) => acc + (r.compactionBefore ? 1 : 0), 0);
           const sessionStats = summarizeSessionStats(sameSessionRows.slice().reverse(), {
-            latestCacheHitPercent: turnCacheHit ?? hit.cacheHitPercent
+            latestCacheHitPercent: turnCacheHit ?? hit.cacheHitPercent,
+            compactions: fallbackCompactions
           });
           const used = hit.contextUsedTokens ?? (hit.inputTokens + hit.cacheReadTokens + hit.cacheWriteTokens);
           const max = hit.contextMaxTokens;
@@ -545,7 +585,7 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
             maxTokens: max,
             usedPercent: max ? Number(((used / max) * 100).toFixed(1)) : null,
             categories: [],
-            compactions: 0,
+            compactions: fallbackCompactions,
             cacheReadTokens: hit.cacheReadTokens,
             inputTokens: hit.inputTokens,
             outputTokens: hit.outputTokens,
@@ -693,7 +733,7 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
   function getDashboardData(query = {}, { now = Date.now(), forceSync = false, csvOnly = false } = {}) {
     syncAll({ force: forceSync });
     const cfg = settings.get();
-    const quotas = quotaAdapter.readAllQuotas(now);
+    const quotas = enrichQuotasWithForecasts(quotaAdapter.readAllQuotas(now), now);
     const { allRequests, anomalyResult, facets } = getCachedHistory(cfg.anomalyConfig);
 
     const preset = query.preset || cfg.defaultRangePreset || 'weeklyQuota';

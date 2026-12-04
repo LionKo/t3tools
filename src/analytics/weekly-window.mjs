@@ -26,7 +26,7 @@ function parseLocalDateTimeSpec(spec, { isEnd = false } = {}) {
   return +base;
 }
 
-function requestPoolKey(req) {
+export function requestPoolKey(req) {
   if (req.providerDriver === 'codex') return 'codex';
   const m = String(req.modelId || req.modelRaw || '').toLowerCase();
   if (/argon/.test(m)) return 'argon';

@@ -476,7 +476,8 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
     const codexTurnCount = seenTurnIds.size > 0 ? seenTurnIds.size : (turnStartCount > 0 ? turnStartCount : null);
     const sessionStats = summarizeSessionStats(requests, {
       turnCount: codexTurnCount,
-      latestCacheHitPercent: turnCacheHit ?? latestContext.cacheHitPercent
+      latestCacheHitPercent: turnCacheHit ?? latestContext.cacheHitPercent,
+      compactions: compactionCount
     });
     latestContext = {
       ...latestContext,

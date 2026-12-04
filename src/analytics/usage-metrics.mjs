@@ -420,8 +420,23 @@ export function attributeSessionCacheDrop(chronologicalRequests = [], { windowMs
   };
 }
 
+function computeMedianMs(sortedAsc) {
+  const n = sortedAsc.length;
+  if (!n) return null;
+  const mid = Math.floor(n / 2);
+  return n % 2 === 1 ? sortedAsc[mid] : Math.round((sortedAsc[mid - 1] + sortedAsc[mid]) / 2);
+}
+
+function computePercentileMs(sortedAsc, p) {
+  const n = sortedAsc.length;
+  if (!n) return null;
+  const idx = Math.min(n - 1, Math.max(0, Math.ceil(n * p) - 1));
+  return sortedAsc[idx];
+}
+
 /**
- * Full session telemetry summary powering the expandable TPS session-stats popover.
+ * Full session telemetry summary powering the expandable composer popovers
+ * (speed / session stats, TTFT latency, implicit cache, and context window).
  * Expects `chronologicalRequests` ordered oldest-first.
  */
 export function summarizeSessionStats(chronologicalRequests = [], extra = {}) {
@@ -439,6 +454,18 @@ export function summarizeSessionStats(chronologicalRequests = [], extra = {}) {
   let modelTimeMs = 0;
   let ttftSum = 0;
   let ttftCount = 0;
+  let streamingSum = 0;
+  let streamingCount = 0;
+  let pairedTtftSum = 0;
+  let pairedTotalSum = 0;
+  let latestTtftSharePercent = null;
+  let warmTtftSum = 0;
+  let warmTtftCount = 0;
+  let coldTtftSum = 0;
+  let coldTtftCount = 0;
+  let retryCount = 0;
+  let retryDelaySum = 0;
+  let sawCompactionsCount = 0;
 
   let genOut = 0;
   let genSec = 0;
@@ -446,6 +473,9 @@ export function summarizeSessionStats(chronologicalRequests = [], extra = {}) {
   let e2eSec = 0;
   const speedPoints = [];
   const cachePoints = [];
+  const ttftPoints = [];
+  const durationPoints = [];
+  const contextPoints = [];
   let latestStepCacheHit = null;
   let prevCacheRow = null;
   let cacheAnomalyCount = 0;
@@ -455,6 +485,14 @@ export function summarizeSessionStats(chronologicalRequests = [], extra = {}) {
     if (!r || typeof r !== 'object') continue;
     const status = r.status ?? (r.error ? 'error' : 'success');
     if (status === 'error') errorCount += 1;
+    if (r.compactionBefore) sawCompactionsCount += 1;
+
+    const reqRetries = Math.max(0, Math.trunc(Number(r.retries) || 0));
+    if (reqRetries > 0) retryCount += reqRetries;
+    const reqRetryDelayMs = r.retryDelayMs == null ? Number.NaN : Number(r.retryDelayMs);
+    if (Number.isFinite(reqRetryDelayMs) && reqRetryDelayMs > 0 && reqRetryDelayMs < 24 * 3600000) {
+      retryDelaySum += reqRetryDelayMs;
+    }
 
     const inp = Math.max(0, Number(r.inputTokens) || 0);
     const cr = Math.max(0, Number(r.cacheReadTokens) || 0);
@@ -469,11 +507,11 @@ export function summarizeSessionStats(chronologicalRequests = [], extra = {}) {
     thinkingTokens += think;
 
     const stepIn = inp + cr + cw;
+    const stepHit = stepIn > 0 ? Number(Math.min(100, Math.max(0, (cr / stepIn) * 100)).toFixed(1)) : null;
     const reqTs = Number.isFinite(Number(r.timestampMs)) && Number(r.timestampMs) > 0 ? Math.trunc(Number(r.timestampMs)) : null;
     const reqModel = String(r.modelId || r.modelRaw || '').slice(0, 64);
     if (r.compactionBefore) prevCacheRow = null;
     if (stepIn > 0 && status === 'success') {
-      const stepHit = Number(Math.min(100, Math.max(0, (cr / stepIn) * 100)).toFixed(1));
       latestStepCacheHit = stepHit;
       cachePoints.push({
         idx: i + 1,
@@ -516,20 +554,78 @@ export function summarizeSessionStats(chronologicalRequests = [], extra = {}) {
     const ttftMs = r.ttftMs == null ? Number.NaN : Number(r.ttftMs);
     const streamingMs = r.streamingMs == null ? Number.NaN : Number(r.streamingMs);
     const durationMs = r.durationMs == null ? Number.NaN : Number(r.durationMs);
+    const validTtft = Number.isFinite(ttftMs) && ttftMs >= 0 && ttftMs < 3600000;
+    const validStreaming = Number.isFinite(streamingMs) && streamingMs >= 0 && streamingMs < 3600000;
+    const validDuration = Number.isFinite(durationMs) && durationMs > 0 && durationMs < 3600000;
 
-    if (status === 'success' && Number.isFinite(ttftMs) && ttftMs >= 0 && ttftMs < 3600000) {
+    if (status === 'success' && validTtft) {
       ttftSum += ttftMs;
       ttftCount += 1;
+      const roundedTtft = Math.round(ttftMs);
+      ttftPoints.push({
+        idx: i + 1,
+        ttftMs: roundedTtft,
+        streamingMs: validStreaming ? Math.round(streamingMs) : null,
+        cacheHitPercent: stepHit,
+        retries: reqRetries,
+        model: reqModel,
+        timestampMs: reqTs
+      });
+      if (stepIn >= 2_000 && stepHit != null) {
+        if (stepHit >= 50) {
+          warmTtftSum += ttftMs;
+          warmTtftCount += 1;
+        } else {
+          coldTtftSum += ttftMs;
+          coldTtftCount += 1;
+        }
+      }
+      if (validStreaming && (ttftMs + streamingMs) > 0) {
+        pairedTtftSum += ttftMs;
+        pairedTotalSum += ttftMs + streamingMs;
+        latestTtftSharePercent = Number(((ttftMs / (ttftMs + streamingMs)) * 100).toFixed(1));
+      }
+    }
+    if (status === 'success' && validStreaming) {
+      streamingSum += streamingMs;
+      streamingCount += 1;
+    }
+    if (status === 'success' && validDuration) {
+      durationPoints.push({
+        idx: i + 1,
+        durationMs: Math.round(durationMs),
+        retries: reqRetries,
+        model: reqModel,
+        timestampMs: reqTs
+      });
+    }
+
+    const rawCtxUsed = r.contextUsedTokens == null ? Number.NaN : Number(r.contextUsedTokens);
+    const ctxUsed = Number.isFinite(rawCtxUsed) && rawCtxUsed > 0
+      ? Math.round(rawCtxUsed)
+      : (stepIn > 0 ? Math.round(stepIn) : null);
+    const rawCtxMax = r.contextMaxTokens == null ? Number.NaN : Number(r.contextMaxTokens);
+    const ctxMax = Number.isFinite(rawCtxMax) && rawCtxMax > 0 ? Math.round(rawCtxMax) : null;
+    if (status === 'success' && ctxUsed != null && ctxUsed > 0) {
+      contextPoints.push({
+        idx: i + 1,
+        usedTokens: ctxUsed,
+        maxTokens: ctxMax,
+        usedPercent: ctxMax && ctxMax > 0 ? Number(((ctxUsed / ctxMax) * 100).toFixed(1)) : null,
+        compactionBefore: Boolean(r.compactionBefore),
+        model: reqModel,
+        timestampMs: reqTs
+      });
     }
 
     let reqModelMs = null;
-    if (Number.isFinite(ttftMs) && ttftMs >= 0 && Number.isFinite(streamingMs) && streamingMs >= 0) {
+    if (validTtft && validStreaming) {
       reqModelMs = ttftMs + streamingMs;
-    } else if (Number.isFinite(durationMs) && durationMs > 0) {
+    } else if (validDuration) {
       reqModelMs = durationMs;
-    } else if (Number.isFinite(streamingMs) && streamingMs > 0) {
+    } else if (validStreaming && streamingMs > 0) {
       reqModelMs = streamingMs;
-    } else if (Number.isFinite(ttftMs) && ttftMs > 0) {
+    } else if (validTtft && ttftMs > 0) {
       reqModelMs = ttftMs;
     }
     if (reqModelMs != null && reqModelMs > 0 && reqModelMs < 3600000) {
@@ -550,8 +646,8 @@ export function summarizeSessionStats(chronologicalRequests = [], extra = {}) {
       speedPoints.push({
         idx: i + 1,
         tps: sample.tps,
-        model: String(r.modelId || r.modelRaw || '').slice(0, 64),
-        timestampMs: Number.isFinite(Number(r.timestampMs)) && Number(r.timestampMs) > 0 ? Math.trunc(Number(r.timestampMs)) : null
+        model: reqModel,
+        timestampMs: reqTs
       });
     }
   }
@@ -576,6 +672,89 @@ export function summarizeSessionStats(chronologicalRequests = [], extra = {}) {
     : null;
   const latestTps = speedPoints.length ? speedPoints[speedPoints.length - 1].tps : null;
 
+  const ttftSorted = ttftPoints.map(p => p.ttftMs).sort((a, b) => a - b);
+  const ttftSeries = ttftPoints.slice(-14);
+  const recentAvgTtftMs = ttftSeries.length
+    ? Math.round(ttftSeries.reduce((s, p) => s + p.ttftMs, 0) / ttftSeries.length)
+    : null;
+  const latestTtftMs = ttftPoints.length ? ttftPoints[ttftPoints.length - 1].ttftMs : null;
+  const minTtftMs = ttftSorted.length ? ttftSorted[0] : null;
+  const maxTtftMs = ttftSorted.length ? ttftSorted[ttftSorted.length - 1] : null;
+  const p50TtftMs = computeMedianMs(ttftSorted);
+  const p95TtftMs = computePercentileMs(ttftSorted, 0.95);
+  const warmAvgTtftMs = warmTtftCount > 0 ? Math.round(warmTtftSum / warmTtftCount) : null;
+  const coldAvgTtftMs = coldTtftCount > 0 ? Math.round(coldTtftSum / coldTtftCount) : null;
+  const ttftSharePercent = pairedTotalSum > 0
+    ? Number(((pairedTtftSum / pairedTotalSum) * 100).toFixed(1))
+    : null;
+
+  const durationSorted = durationPoints.map(p => p.durationMs).sort((a, b) => a - b);
+  const durationSeries = durationPoints.slice(-14);
+  const avgDurationMs = durationPoints.length
+    ? Math.round(durationPoints.reduce((s, p) => s + p.durationMs, 0) / durationPoints.length)
+    : null;
+  const latestDurationMs = durationPoints.length ? durationPoints[durationPoints.length - 1].durationMs : null;
+  const p50DurationMs = computeMedianMs(durationSorted);
+  const maxDurationMs = durationSorted.length ? durationSorted[durationSorted.length - 1] : null;
+
+  const contextSeries = contextPoints.slice(-14).map(p => ({
+    idx: p.idx,
+    usedTokens: p.usedTokens,
+    usedPercent: p.usedPercent,
+    compactionBefore: p.compactionBefore,
+    model: p.model,
+    timestampMs: p.timestampMs
+  }));
+  let peakContextTokens = null;
+  for (const p of contextPoints) {
+    if (peakContextTokens === null || p.usedTokens > peakContextTokens) peakContextTokens = p.usedTokens;
+  }
+  const latestContextTokens = contextPoints.length ? contextPoints[contextPoints.length - 1].usedTokens : null;
+  const lastStepContextDelta = contextPoints.length >= 2
+    ? contextPoints[contextPoints.length - 1].usedTokens - contextPoints[contextPoints.length - 2].usedTokens
+    : null;
+
+  let lastCompactIdx = -1;
+  for (let i = contextPoints.length - 1; i >= 0; i -= 1) {
+    if (contextPoints[i].compactionBefore) {
+      lastCompactIdx = i;
+      break;
+    }
+  }
+  let lastCompaction = null;
+  if (lastCompactIdx >= 1) {
+    const beforePt = contextPoints[lastCompactIdx - 1];
+    const afterPt = contextPoints[lastCompactIdx];
+    lastCompaction = {
+      idx: afterPt.idx,
+      beforeTokens: beforePt.usedTokens,
+      afterTokens: afterPt.usedTokens,
+      freedTokens: Math.max(0, beforePt.usedTokens - afterPt.usedTokens),
+      timestampMs: afterPt.timestampMs
+    };
+  }
+  let avgContextGrowthPerStep = null;
+  const growthSegment = lastCompactIdx >= 0 ? contextPoints.slice(lastCompactIdx) : contextPoints;
+  if (growthSegment.length >= 2) {
+    const netDelta = growthSegment[growthSegment.length - 1].usedTokens - growthSegment[0].usedTokens;
+    if (netDelta > 0) {
+      avgContextGrowthPerStep = Math.round(netDelta / (growthSegment.length - 1));
+    }
+  }
+  if (avgContextGrowthPerStep == null && contextPoints.length >= 2) {
+    let posSum = 0;
+    let posCnt = 0;
+    for (let i = 1; i < contextPoints.length; i += 1) {
+      if (contextPoints[i].compactionBefore) continue;
+      const d = contextPoints[i].usedTokens - contextPoints[i - 1].usedTokens;
+      if (d > 0) {
+        posSum += d;
+        posCnt += 1;
+      }
+    }
+    if (posCnt > 0) avgContextGrowthPerStep = Math.round(posSum / posCnt);
+  }
+
   const totalInputAndCache = inputTokens + cacheReadTokens + cacheWriteTokens;
   const cacheHitPercent = totalInputAndCache > 0
     ? Number(Math.min(100, Math.max(0, (cacheReadTokens / totalInputAndCache) * 100)).toFixed(1))
@@ -590,6 +769,8 @@ export function summarizeSessionStats(chronologicalRequests = [], extra = {}) {
   const toolTimeMs = extra.toolTimeMs != null && Number.isFinite(Number(extra.toolTimeMs)) && Number(extra.toolTimeMs) > 0
     ? Math.round(Number(extra.toolTimeMs))
     : null;
+  const extraCompactions = Number.isInteger(extra.compactions) && extra.compactions >= 0 ? extra.compactions : 0;
+  const compactionCount = Math.max(sawCompactionsCount, extraCompactions);
 
   const cacheTtl = calibrateSessionCacheWindow(list, { baseWindowMs: extra.baseCacheWindowMs ?? CACHE_DEFAULT_WINDOW_MS });
   const cacheDropAttribution = attributeSessionCacheDrop(list, { windowMs: cacheTtl.windowMs });
@@ -624,7 +805,37 @@ export function summarizeSessionStats(chronologicalRequests = [], extra = {}) {
     cacheAnomalyCount,
     modelTimeMs: modelTimeMs > 0 ? Math.round(modelTimeMs) : null,
     toolTimeMs,
-    avgTtftMs: ttftCount > 0 ? Math.round(ttftSum / ttftCount) : null
+    avgTtftMs: ttftCount > 0 ? Math.round(ttftSum / ttftCount) : null,
+    latestTtftMs,
+    minTtftMs,
+    maxTtftMs,
+    p50TtftMs,
+    p95TtftMs,
+    ttftSamples: ttftCount,
+    recentAvgTtftMs,
+    warmAvgTtftMs,
+    warmTtftCount,
+    coldAvgTtftMs,
+    coldTtftCount,
+    ttftSharePercent,
+    latestTtftSharePercent,
+    ttftTimeMs: ttftCount > 0 ? Math.round(ttftSum) : null,
+    streamingTimeMs: streamingCount > 0 ? Math.round(streamingSum) : null,
+    retryCount,
+    retryDelayMs: retryDelaySum > 0 ? Math.round(retryDelaySum) : null,
+    ttftSeries,
+    avgDurationMs,
+    latestDurationMs,
+    p50DurationMs,
+    maxDurationMs,
+    durationSeries,
+    compactionCount,
+    peakContextTokens,
+    latestContextTokens,
+    lastStepContextDelta,
+    avgContextGrowthPerStep,
+    lastCompaction,
+    contextSeries
   };
 }
 

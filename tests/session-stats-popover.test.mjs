@@ -16,7 +16,7 @@ import { buildClientBundle } from '../src/ui/bundle.mjs';
 
 const sharedViewsSrc = readFileSync(new URL('../src/ui/shared-views.js', import.meta.url), 'utf8');
 const uiHelpers = new Function(
-  `${sharedViewsSrc}\nreturn { fmtSessionTokens, fmtDurationZh, renderSessionSpeedSparklineHtml, renderSessionStatsPopoverHtml, renderCachePopoverHtml, renderComposerBarHtml };`
+  `${sharedViewsSrc}\nreturn { fmtSessionTokens, fmtDurationZh, renderSessionSpeedSparklineHtml, renderSessionStatsPopoverHtml, renderCachePopoverHtml, renderTtftSparklineHtml, renderTtftPopoverHtml, renderContextSparklineHtml, renderContextPopoverHtml, renderComposerBarHtml };`
 )();
 
 test('mergeDurationIntervals merges overlapping tool intervals and ignores invalid spans', () => {
@@ -475,4 +475,389 @@ test('renderCachePopoverHtml renders warmth header, countdown, TTL calibration, 
   assert.equal(remotePayload.context.sessionStats.cacheSeries.length, 6);
   assert.equal(remotePayload.context.sessionStats.cacheDropAttribution.cause, 'prefix_changed');
   assert.equal(remotePayload.context.sessionStats.cacheDropAttribution.secret, undefined);
+});
+
+test('summarizeSessionStats computes TTFT quantiles, warm/cold split, retries, context growth, and compaction recovery', () => {
+  const baseTs = 1796000000000;
+  const rows = [
+    // Cold start #1: 3000ms TTFT, 2000ms streaming, 20k context
+    {
+      status: 'success',
+      modelId: 'gemini-4-neon',
+      timestampMs: baseTs,
+      inputTokens: 20_000,
+      cacheReadTokens: 0,
+      outputTokens: 500,
+      contextUsedTokens: 20_000,
+      contextMaxTokens: 200_000,
+      ttftMs: 3000,
+      streamingMs: 2000,
+      durationMs: 5000,
+      retries: 1,
+      retryDelayMs: 4200
+    },
+    // Warm #2: 1000ms TTFT, 3000ms streaming, 50k context
+    {
+      status: 'success',
+      modelId: 'gemini-4-neon',
+      timestampMs: baseTs + 10_000,
+      inputTokens: 5_000,
+      cacheReadTokens: 45_000,
+      outputTokens: 600,
+      contextUsedTokens: 50_000,
+      contextMaxTokens: 200_000,
+      ttftMs: 1000,
+      streamingMs: 3000,
+      durationMs: 4000
+    },
+    // Warm #3: 1200ms TTFT, 2800ms streaming, 120k context
+    {
+      status: 'success',
+      modelId: 'gemini-4-neon',
+      timestampMs: baseTs + 20_000,
+      inputTokens: 10_000,
+      cacheReadTokens: 110_000,
+      outputTokens: 700,
+      contextUsedTokens: 120_000,
+      contextMaxTokens: 200_000,
+      ttftMs: 1200,
+      streamingMs: 2800,
+      durationMs: 4000
+    },
+    // Post-compaction #4: cold cache 4000ms TTFT, context drops 120k -> 35k (freed 85k)
+    {
+      status: 'success',
+      modelId: 'gemini-4-neon',
+      timestampMs: baseTs + 30_000,
+      inputTokens: 35_000,
+      cacheReadTokens: 0,
+      outputTokens: 400,
+      contextUsedTokens: 35_000,
+      contextMaxTokens: 200_000,
+      ttftMs: 4000,
+      streamingMs: 2000,
+      durationMs: 6000,
+      compactionBefore: true
+    },
+    // Warm #5: 800ms TTFT, context grows 35k -> 47k (+12k)
+    {
+      status: 'success',
+      modelId: 'gemini-4-neon',
+      timestampMs: baseTs + 40_000,
+      inputTokens: 4_000,
+      cacheReadTokens: 43_000,
+      outputTokens: 500,
+      contextUsedTokens: 47_000,
+      contextMaxTokens: 200_000,
+      ttftMs: 800,
+      streamingMs: 3200,
+      durationMs: 4000
+    }
+  ];
+
+  const stats = summarizeSessionStats(rows);
+  assert.equal(stats.ttftSamples, 5);
+  assert.equal(stats.latestTtftMs, 800);
+  assert.equal(stats.minTtftMs, 800);
+  assert.equal(stats.maxTtftMs, 4000);
+  assert.equal(stats.p50TtftMs, 1200);
+  assert.equal(stats.p95TtftMs, 4000);
+  assert.equal(stats.avgTtftMs, 2000);
+  assert.equal(stats.warmTtftCount, 3);
+  assert.equal(stats.warmAvgTtftMs, 1000);
+  assert.equal(stats.coldTtftCount, 2);
+  assert.equal(stats.coldAvgTtftMs, 3500);
+  assert.equal(stats.ttftTimeMs, 10_000);
+  assert.equal(stats.streamingTimeMs, 13_000);
+  assert.equal(stats.ttftSharePercent, Number(((10_000 / 23_000) * 100).toFixed(1)));
+  assert.equal(stats.retryCount, 1);
+  assert.equal(stats.retryDelayMs, 4200);
+  assert.equal(stats.ttftSeries.length, 5);
+  assert.equal(stats.ttftSeries[0].retries, 1);
+
+  assert.equal(stats.compactionCount, 1);
+  assert.equal(stats.peakContextTokens, 120_000);
+  assert.equal(stats.latestContextTokens, 47_000);
+  assert.equal(stats.lastStepContextDelta, 12_000);
+  assert.equal(stats.avgContextGrowthPerStep, 12_000);
+  assert.deepEqual(stats.lastCompaction, {
+    idx: 4,
+    beforeTokens: 120_000,
+    afterTokens: 35_000,
+    freedTokens: 85_000,
+    timestampMs: baseTs + 30_000
+  });
+  assert.equal(stats.contextSeries.length, 5);
+  assert.equal(stats.contextSeries[3].compactionBefore, true);
+
+  // Codex-like rows without ttftMs still produce durationSeries fallback stats
+  const codexStats = summarizeSessionStats([
+    { status: 'success', modelId: 'gpt-6.2-astra', timestampMs: baseTs, inputTokens: 1000, cacheReadTokens: 9000, outputTokens: 200, durationMs: 3200, ttftMs: null, streamingMs: null },
+    { status: 'success', modelId: 'gpt-6.2-astra', timestampMs: baseTs + 5000, inputTokens: 1500, cacheReadTokens: 10500, outputTokens: 300, durationMs: 5400, ttftMs: null, streamingMs: null }
+  ]);
+  assert.equal(codexStats.avgTtftMs, null);
+  assert.equal(codexStats.ttftSeries.length, 0);
+  assert.equal(codexStats.avgDurationMs, 4300);
+  assert.equal(codexStats.latestDurationMs, 5400);
+  assert.equal(codexStats.maxDurationMs, 5400);
+  assert.equal(codexStats.durationSeries.length, 2);
+});
+
+test('renderTtftPopoverHtml and renderContextPopoverHtml render rich details, Codex fallbacks, composer triggers, and remote bridge sanitization', () => {
+  const now = 1796000200000;
+  const agyLive = {
+    updatedAtMs: now,
+    thread: { unresolved: false },
+    context: {
+      providerDriver: 'antigravity',
+      accountId: 'antigravity',
+      modelId: 'gemini-4-neon',
+      ttftMs: 1450,
+      ttftSamples: 5,
+      usedTokens: 185_000,
+      maxTokens: 1_000_000,
+      usedPercent: 18.5,
+      compactions: 1,
+      categories: [
+        {
+          label: 'System Prompt',
+          tokens: 45_000,
+          percent: 4.5,
+          children: [
+            { label: 'identity', tokens: 30_000, percent: 3.0 },
+            { label: 'read_file', tokens: 15_000, percent: 1.5 }
+          ]
+        },
+        {
+          label: 'Chat Messages',
+          tokens: 140_000,
+          percent: 14.0,
+          children: [
+            { label: '0: USER_INPUT', tokens: 20_000, percent: 2.0 },
+            { label: '1: PLANNER_RESPONSE', tokens: 120_000, percent: 12.0 }
+          ]
+        }
+      ],
+      sessionStats: {
+        avgTtftMs: 2000,
+        latestTtftMs: 800,
+        minTtftMs: 800,
+        maxTtftMs: 4000,
+        p50TtftMs: 1200,
+        p95TtftMs: 4000,
+        ttftSamples: 5,
+        recentAvgTtftMs: 2000,
+        warmAvgTtftMs: 1000,
+        warmTtftCount: 3,
+        coldAvgTtftMs: 3500,
+        coldTtftCount: 2,
+        ttftSharePercent: 43.5,
+        ttftTimeMs: 10_000,
+        streamingTimeMs: 13_000,
+        retryCount: 1,
+        retryDelayMs: 4200,
+        ttftSeries: Array.from({ length: 6 }, (_, i) => ({
+          idx: i + 1,
+          ttftMs: 900 + i * 300,
+          streamingMs: 2000,
+          cacheHitPercent: i === 0 ? 10 : 92,
+          retries: i === 0 ? 1 : 0,
+          model: 'gemini-4-neon',
+          timestampMs: now - (6 - i) * 10_000
+        })),
+        compactionCount: 1,
+        peakContextTokens: 320_000,
+        latestContextTokens: 185_000,
+        lastStepContextDelta: 15_000,
+        avgContextGrowthPerStep: 20_000,
+        lastCompaction: {
+          idx: 4,
+          beforeTokens: 320_000,
+          afterTokens: 120_000,
+          freedTokens: 200_000,
+          timestampMs: now - 30_000
+        },
+        contextSeries: [
+          { idx: 1, usedTokens: 140_000, usedPercent: 14.0, compactionBefore: false, model: 'gemini-4-neon', timestampMs: now - 50_000 },
+          { idx: 2, usedTokens: 220_000, usedPercent: 22.0, compactionBefore: false, model: 'gemini-4-neon', timestampMs: now - 40_000 },
+          { idx: 3, usedTokens: 320_000, usedPercent: 32.0, compactionBefore: false, model: 'gemini-4-neon', timestampMs: now - 35_000 },
+          { idx: 4, usedTokens: 120_000, usedPercent: 12.0, compactionBefore: true, model: 'gemini-4-neon', timestampMs: now - 30_000 },
+          { idx: 5, usedTokens: 185_000, usedPercent: 18.5, compactionBefore: false, model: 'gemini-4-neon', timestampMs: now - 10_000 }
+        ]
+      }
+    }
+  };
+
+  // TTFT popover (Antigravity)
+  const ttftHtml = uiHelpers.renderTtftPopoverHtml(agyLive);
+  assert.equal(uiHelpers.renderTtftPopoverHtml(agyLive), ttftHtml, 'TTFT popover HTML must be deterministic');
+  assert.ok(ttftHtml.includes('首字响应详情'));
+  assert.ok(ttftHtml.includes('响应迅速（共 5 次实测）'));
+  assert.ok(ttftHtml.includes('1.5s'));
+  assert.ok(ttftHtml.includes('P50 / P95'));
+  assert.ok(ttftHtml.includes('1.2秒 / 4秒'));
+  assert.ok(ttftHtml.includes('近期首字趋势'));
+  assert.ok(ttftHtml.includes('热缓存首字'));
+  assert.ok(ttftHtml.includes('冷缓存首字'));
+  assert.ok(ttftHtml.includes('冷缓存拉长首字等待'));
+  assert.ok(ttftHtml.includes('首字耗时占比'));
+  assert.ok(ttftHtml.includes('43.5%'));
+  assert.ok(ttftHtml.includes('重试次数 / 耽误'));
+
+  // TTFT popover (Codex fallback without native ttftMs)
+  const codexLive = {
+    updatedAtMs: now,
+    thread: { unresolved: false },
+    context: {
+      providerDriver: 'codex',
+      accountId: 'codex',
+      modelId: 'gpt-6.2-astra',
+      ttftMs: null,
+      usedTokens: 48_000,
+      maxTokens: 256_000,
+      usedPercent: 18.8,
+      compactions: 0,
+      categories: [
+        { label: '缓存命中', tokens: 40_000, percent: 15.6 },
+        { label: '新增输入', tokens: 8_000, percent: 3.1 }
+      ],
+      sessionStats: {
+        avgTtftMs: null,
+        avgDurationMs: 4300,
+        latestDurationMs: 5400,
+        p50DurationMs: 4300,
+        maxDurationMs: 5400,
+        modelTimeMs: 8600,
+        durationSeries: [
+          { idx: 1, durationMs: 3200, retries: 0, model: 'gpt-6.2-astra', timestampMs: now - 10_000 },
+          { idx: 2, durationMs: 5400, retries: 0, model: 'gpt-6.2-astra', timestampMs: now - 5_000 }
+        ]
+      }
+    }
+  };
+  const codexTtftHtml = uiHelpers.renderTtftPopoverHtml(codexLive);
+  assert.ok(codexTtftHtml.includes('Codex 暂不含原生首字计时'));
+  assert.ok(codexTtftHtml.includes('最近整步耗时'));
+  assert.ok(codexTtftHtml.includes('近期整步耗时'));
+
+  // Context popover (Antigravity with stacked bar, Chinese category/child labels, collapsible children, growth sparkline, compaction card)
+  const ctxCollapsed = uiHelpers.renderContextPopoverHtml(agyLive, { childrenExpanded: false });
+  assert.equal(uiHelpers.renderContextPopoverHtml(agyLive, { childrenExpanded: false }), ctxCollapsed, 'Context popover HTML must be deterministic');
+  assert.ok(ctxCollapsed.includes('上下文窗口'));
+  assert.ok(ctxCollapsed.includes('18.5%'));
+  assert.ok(ctxCollapsed.includes('data-pt-ctx-bar="stacked"'));
+  assert.ok(ctxCollapsed.includes('系统提示词'));
+  assert.ok(ctxCollapsed.includes('title="系统提示词 (System Prompt)"'));
+  assert.ok(ctxCollapsed.includes('对话消息'));
+  assert.ok(ctxCollapsed.includes('title="对话消息 (Chat Messages)"'));
+  assert.ok(ctxCollapsed.includes('细分明细'));
+  assert.ok(ctxCollapsed.includes('data-pt-ctx-children="1" hidden'));
+  assert.ok(ctxCollapsed.includes('近期上下文趋势'));
+  assert.ok(ctxCollapsed.includes('+15.0k'));
+  assert.ok(ctxCollapsed.includes('+20.0k / 步'));
+  assert.ok(ctxCollapsed.includes('约 40 步'));
+  assert.ok(ctxCollapsed.includes('最近一次压缩（第 #4 步）'));
+  assert.ok(ctxCollapsed.includes('释放 200k'));
+
+  const ctxExpanded = uiHelpers.renderContextPopoverHtml(agyLive, { childrenExpanded: true });
+  assert.ok(ctxExpanded.includes('aria-expanded="true"'));
+  assert.ok(ctxExpanded.includes('data-pt-ctx-children="1">'));
+  assert.ok(ctxExpanded.includes('身份设定'));
+  assert.ok(ctxExpanded.includes('title="身份设定 (identity)"'));
+  assert.ok(ctxExpanded.includes('read_file'));
+  assert.ok(ctxExpanded.includes('#0 用户输入'));
+  assert.ok(ctxExpanded.includes('#1 模型规划'));
+
+  // Context popover (Codex input cache breakdown note)
+  const codexCtxHtml = uiHelpers.renderContextPopoverHtml(codexLive);
+  assert.ok(codexCtxHtml.includes('输入缓存构成'));
+  assert.ok(codexCtxHtml.includes('缓存命中'));
+  assert.ok(codexCtxHtml.includes('Codex 本地日志仅提供缓存与新增输入维度拆解'));
+
+  // Composer bar exposes clickable TTFT and Context buttons and open states
+  const ttftOpenBar = uiHelpers.renderComposerBarHtml(agyLive, { inline: true, openPopover: 'ttft' });
+  assert.ok(ttftOpenBar.includes('data-usage="ttft" data-pt-action="toggle-ttft-popover" data-open="true"'));
+  assert.ok(ttftOpenBar.includes('data-usage="context" data-pt-action="toggle-context-popover" data-open="false"'));
+  const ctxOpenBar = uiHelpers.renderComposerBarHtml(agyLive, { inline: true, openPopover: 'context' });
+  assert.ok(ctxOpenBar.includes('data-usage="context" data-pt-action="toggle-context-popover" data-open="true"'));
+
+  // Remote bridge preserves new TTFT/context stats, series, lastCompaction, and category children while stripping extras
+  const remotePayload = buildSanitizedRemoteLivePayload({
+    updatedAtMs: now,
+    thread: {
+      unresolved: false,
+      threadId: 'th-ttft-ctx-1',
+      title: 'Detail Session',
+      accountId: 'antigravity',
+      selectedModel: 'gemini-4-neon',
+      phase: 'completed',
+      phaseLabel: '已完成',
+      queuedRuns: 0,
+      totalSteps: 5,
+      steps: []
+    },
+    context: {
+      ...agyLive.context,
+      categories: [
+        {
+          label: 'System Prompt',
+          tokens: 45_000,
+          percent: 4.5,
+          secret: 'strip',
+          children: Array.from({ length: 15 }, (_, i) => ({ label: `Item ${i + 1}`, tokens: 1000, percent: 0.1, secret: 'strip' }))
+        }
+      ],
+      sessionStats: {
+        ...agyLive.context.sessionStats,
+        ttftSeries: Array.from({ length: 18 }, (_, i) => ({
+          idx: i + 1,
+          ttftMs: 1000 + i * 50,
+          streamingMs: 2000,
+          cacheHitPercent: 90,
+          retries: 0,
+          model: 'gemini-4-neon',
+          timestampMs: now + i * 1000,
+          secret: 'strip'
+        })),
+        contextSeries: Array.from({ length: 18 }, (_, i) => ({
+          idx: i + 1,
+          usedTokens: 20_000 + i * 5000,
+          usedPercent: 2 + i * 0.5,
+          compactionBefore: i === 10,
+          model: 'gemini-4-neon',
+          timestampMs: now + i * 1000,
+          secret: 'strip'
+        })),
+        lastCompaction: { ...agyLive.context.sessionStats.lastCompaction, secret: 'strip' }
+      }
+    },
+    quotas: { updatedAtMs: now, groups: [] },
+    threadErrors: []
+  }, {
+    environmentId: 'env-remote-3',
+    machineLabel: 'RemotePC',
+    requestedThreadId: 'th-ttft-ctx-1'
+  });
+
+  assert.equal(remotePayload.context.categories[0].percent, 4.5);
+  assert.equal(remotePayload.context.categories[0].secret, undefined);
+  assert.equal(remotePayload.context.categories[0].children.length, 12);
+  assert.equal(remotePayload.context.categories[0].children[0].secret, undefined);
+  assert.equal(remotePayload.context.sessionStats.p95TtftMs, 4000);
+  assert.equal(remotePayload.context.sessionStats.warmAvgTtftMs, 1000);
+  assert.equal(remotePayload.context.sessionStats.ttftSeries.length, 14);
+  assert.equal(remotePayload.context.sessionStats.ttftSeries[0].secret, undefined);
+  assert.equal(remotePayload.context.sessionStats.contextSeries.length, 14);
+  assert.equal(remotePayload.context.sessionStats.contextSeries[0].secret, undefined);
+  assert.equal(remotePayload.context.sessionStats.lastCompaction.freedTokens, 200_000);
+  assert.equal(remotePayload.context.sessionStats.lastCompaction.secret, undefined);
+
+  // Bundled client compiles cleanly and wires all 4 composer popovers
+  const bundleCode = buildClientBundle({ version: '0.1.20', transport: 'cdp' });
+  assert.doesNotThrow(() => new Function(bundleCode));
+  assert.ok(bundleCode.includes('renderTtftPopoverHtml'));
+  assert.ok(bundleCode.includes('renderContextPopoverHtml'));
+  assert.ok(bundleCode.includes('toggle-ttft-popover'));
+  assert.ok(bundleCode.includes('toggle-context-popover'));
+  assert.ok(bundleCode.includes('toggle-context-children'));
 });

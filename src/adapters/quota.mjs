@@ -155,7 +155,8 @@ export function createQuotaAdapter({ paths, store, t3State, codexAdapter }) {
       const rawWindows = Array.isArray(parsed?.usageLimits?.windows) ? parsed.usageLimits.windows : [];
       const windows = rawWindows.filter(w => w && typeof w === 'object' && !Array.isArray(w)).map(w => {
         const rawUsed = w.usedPercent == null ? NaN : Number(w.usedPercent);
-        const usedPercent = Number.isFinite(rawUsed) ? Math.min(100, Math.max(0, Number(rawUsed.toFixed(1)))) : null;
+        const usedPercentExact = Number.isFinite(rawUsed) ? Math.min(100, Math.max(0, rawUsed)) : null;
+        const usedPercent = usedPercentExact != null ? Number(usedPercentExact.toFixed(1)) : null;
         const remainingPercent = usedPercent != null ? Math.max(0, Number((100 - usedPercent).toFixed(1))) : null;
         const resetsAtMs = parseResetMs(w.resetsAt);
         const windowDurationMins = Number.isFinite(Number(w.windowDurationMins)) ? Number(w.windowDurationMins) : null;
@@ -172,6 +173,7 @@ export function createQuotaAdapter({ paths, store, t3State, codexAdapter }) {
           label,
           kind,
           usedPercent,
+          usedPercentExact,
           remainingPercent,
           resetsAtMs,
           remainingTimeMs: resetsAtMs != null ? Math.max(0, resetsAtMs - now) : null,
@@ -211,7 +213,9 @@ export function createQuotaAdapter({ paths, store, t3State, codexAdapter }) {
           const windowId = `${rw.limitId}-${kind}`;
           const limitPrefix = rw.limitId && rw.limitId !== 'codex' ? `Codex (${rw.limitId})` : 'Codex';
           const label = kind === 'weekly' ? `${limitPrefix} · Weekly` : `${limitPrefix} · ${Math.round(rw.windowMinutes / 60)}h`;
-          const usedPercent = Math.min(100, Math.max(0, Number(Number(rw.usedPercent).toFixed(1))));
+          const rawCodexUsed = Number(rw.usedPercent);
+          const usedPercentExact = Number.isFinite(rawCodexUsed) ? Math.min(100, Math.max(0, rawCodexUsed)) : null;
+          const usedPercent = usedPercentExact != null ? Number(usedPercentExact.toFixed(1)) : 0;
           const item = {
             accountId: instanceId,
             driver,
@@ -222,6 +226,7 @@ export function createQuotaAdapter({ paths, store, t3State, codexAdapter }) {
             label,
             kind,
             usedPercent,
+            usedPercentExact,
             remainingPercent: Math.max(0, Number((100 - usedPercent).toFixed(1))),
             resetsAtMs,
             remainingTimeMs: resetsAtMs != null ? Math.max(0, resetsAtMs - now) : null,

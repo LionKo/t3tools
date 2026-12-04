@@ -1037,8 +1037,21 @@
   let composerMountMode = 'footer-inline';
   let lastComposerHtml = '';
   let statsPopoverMount = null;
-  let composerPopoverKind = null; // null | 'speed' | 'cache'
+  let composerPopoverKind = null; // null | 'speed' | 'ttft' | 'cache' | 'context'
   let sessionStatsMoreExpanded = false;
+  let contextChildrenExpanded = false;
+  const COMPOSER_POPOVER_ACTIONS = {
+    'toggle-session-stats': 'speed',
+    'toggle-ttft-popover': 'ttft',
+    'toggle-cache-popover': 'cache',
+    'toggle-context-popover': 'context'
+  };
+  const COMPOSER_POPOVER_ARIA = {
+    speed: '会话统计',
+    ttft: '首字响应详情',
+    cache: '隐式缓存热度',
+    context: '上下文窗口详情'
+  };
   let sessionStatsThreadKey = '';
   let lastSessionStatsHtml = '';
   let sessionStatsHoveringSpark = false;
@@ -1476,11 +1489,11 @@
 
   function onComposerKeyDown(e) {
     if (e.key !== 'Enter' && e.key !== ' ') return;
-    const btn = e.target?.closest?.('[data-pt-action="toggle-session-stats"],[data-pt-action="toggle-cache-popover"]');
+    const btn = e.target?.closest?.('[data-pt-action="toggle-session-stats"],[data-pt-action="toggle-ttft-popover"],[data-pt-action="toggle-cache-popover"],[data-pt-action="toggle-context-popover"]');
     if (!btn) return;
     e.preventDefault();
     const action = btn.getAttribute('data-pt-action');
-    toggleSessionStatsPopover(action === 'toggle-cache-popover' ? 'cache' : 'speed');
+    toggleSessionStatsPopover(COMPOSER_POPOVER_ACTIONS[action] || 'speed');
   }
 
   function formatSparkTime(tsMs) {
@@ -1557,7 +1570,9 @@
     const dotEl = cardEl.querySelector('[data-pt-spark-hover-dot]');
     const unit = svg.getAttribute('data-pt-spark-unit') || ' tok/s';
     if (leftEl) {
-      leftEl.textContent = `#${best.idx} ${Number(best.v).toFixed(1)}${unit}`;
+      leftEl.textContent = best.label
+        ? `#${best.idx} ${best.label}`
+        : `#${best.idx} ${Number(best.v).toFixed(1)}${unit}`;
       leftEl.classList.add('active');
     }
     if (rightEl) {
@@ -1641,7 +1656,7 @@
   function positionSessionStatsPopover({ force = false } = {}) {
     if (!composerPopoverKind || !statsPopoverMount) return;
     const popEl = statsPopoverMount.popEl || statsPopoverMount.contentEl.firstElementChild;
-    const usageKey = composerPopoverKind === 'cache' ? 'cache' : 'speed';
+    const usageKey = composerPopoverKind || 'speed';
     const trigger = composerMount?.contentEl?.querySelector?.(`[data-usage="${usageKey}"]`);
     const rect = getElementRect(trigger);
     if (!popEl || !rect || rect.width <= 0 || rect.height <= 0) return;
@@ -1694,7 +1709,7 @@
       renderLiveWidgets();
     }
     if (wasOpen && restoreFocus) {
-      const usageKey = prevKind === 'cache' ? 'cache' : 'speed';
+      const usageKey = prevKind || 'speed';
       composerMount?.contentEl?.querySelector?.(`[data-usage="${usageKey}"]`)?.focus?.({ preventScroll: true });
     }
     return wasOpen;
@@ -1710,7 +1725,7 @@
     const popEl = document.createElement('div');
     popEl.className = 'pt-ss-popover';
     popEl.setAttribute('role', 'dialog');
-    popEl.setAttribute('aria-label', composerPopoverKind === 'cache' ? '隐式缓存热度' : '会话统计');
+    popEl.setAttribute('aria-label', COMPOSER_POPOVER_ARIA[composerPopoverKind] || '会话统计');
     popEl.style.pointerEvents = 'auto';
     statsPopoverMount.contentEl.appendChild(popEl);
     statsPopoverMount.popEl = popEl;
@@ -1726,12 +1741,10 @@
       if (!composerPopoverKind) return;
       const path = typeof e.composedPath === 'function' ? e.composedPath() : [e.target];
       const curPopEl = statsPopoverMount?.popEl || statsPopoverMount?.contentEl?.firstElementChild;
-      const speedTriggerEl = composerMount?.contentEl?.querySelector?.('[data-usage="speed"]');
-      const cacheTriggerEl = composerMount?.contentEl?.querySelector?.('[data-usage="cache"]');
+      const triggers = composerMount?.contentEl?.querySelectorAll?.('[data-usage]') || [];
       if (
         (curPopEl && path.includes(curPopEl)) ||
-        (speedTriggerEl && path.includes(speedTriggerEl)) ||
-        (cacheTriggerEl && path.includes(cacheTriggerEl))
+        Array.from(triggers).some(el => path.includes(el))
       ) return;
       closeSessionStatsPopover();
     };
@@ -1761,10 +1774,14 @@
     }
     const isFreshMount = !statsPopoverMount || !statsPopoverMount.host.isConnected;
     const mount = ensureSessionStatsMount();
-    mount.popEl.setAttribute('aria-label', composerPopoverKind === 'cache' ? '隐式缓存热度' : '会话统计');
+    mount.popEl.setAttribute('aria-label', COMPOSER_POPOVER_ARIA[composerPopoverKind] || '会话统计');
     const innerHtml = composerPopoverKind === 'cache'
       ? renderCachePopoverHtml(effectiveLive, { staticClock: true })
-      : renderSessionStatsPopoverHtml(effectiveLive, { moreExpanded: sessionStatsMoreExpanded });
+      : composerPopoverKind === 'ttft'
+        ? renderTtftPopoverHtml(effectiveLive)
+        : composerPopoverKind === 'context'
+          ? renderContextPopoverHtml(effectiveLive, { childrenExpanded: contextChildrenExpanded })
+          : renderSessionStatsPopoverHtml(effectiveLive, { moreExpanded: sessionStatsMoreExpanded });
     const changed = innerHtml !== lastSessionStatsHtml;
     if (changed) {
       const prevScrollTop = forceReposition ? 0 : (mount.popEl.scrollTop || 0);
@@ -1779,7 +1796,7 @@
   }
 
   function toggleSessionStatsPopover(kind = 'speed') {
-    const nextKind = kind === 'cache' ? 'cache' : 'speed';
+    const nextKind = Object.prototype.hasOwnProperty.call(COMPOSER_POPOVER_ARIA, kind) ? kind : 'speed';
     if (composerPopoverKind === nextKind) {
       closeSessionStatsPopover();
       return;
@@ -2465,14 +2482,17 @@
     const btn = e.target.closest?.('[data-pt-action]');
     if (!btn) return;
     const action = btn.getAttribute('data-pt-action');
-    if (action === 'toggle-session-stats') {
-      toggleSessionStatsPopover('speed');
-      return;
-    } else if (action === 'toggle-cache-popover') {
-      toggleSessionStatsPopover('cache');
+    if (Object.prototype.hasOwnProperty.call(COMPOSER_POPOVER_ACTIONS, action)) {
+      toggleSessionStatsPopover(COMPOSER_POPOVER_ACTIONS[action]);
       return;
     } else if (action === 'toggle-session-stats-more') {
       sessionStatsMoreExpanded = !sessionStatsMoreExpanded;
+      sessionStatsHoveringSpark = false;
+      lastSessionStatsHtml = '';
+      renderLiveWidgets();
+      return;
+    } else if (action === 'toggle-context-children') {
+      contextChildrenExpanded = !contextChildrenExpanded;
       sessionStatsHoveringSpark = false;
       lastSessionStatsHtml = '';
       renderLiveWidgets();

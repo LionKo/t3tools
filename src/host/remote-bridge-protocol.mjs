@@ -234,21 +234,36 @@ export function buildSanitizedRemoteLivePayload(s, { environmentId, machineLabel
           'gapMs prevHit curHit prevCache curCache prevTotalIn curTotalIn timestampMs'
         )
       : null;
+    const sanitizedLastCompaction = rawStats?.lastCompaction && typeof rawStats.lastCompaction === 'object'
+      ? fields(rawStats.lastCompaction, '', 'idx beforeTokens afterTokens freedTokens timestampMs')
+      : null;
     const sanitizedStats = rawStats && typeof rawStats === 'object' && !Array.isArray(rawStats)
       ? {
           ...fields(
             rawStats,
             'cacheTtlSource',
-            'turnCount stepCount requestCount errorCount toolCount totalTokens inputTokens cacheReadTokens cacheWriteTokens outputTokens thinkingTokens costUsd savedUsd avgTps peakTps latestTps recentAvgTps cacheHitPercent latestCacheHitPercent cacheWindowMs cacheTtlSamples cacheAnomalyCount modelTimeMs toolTimeMs avgTtftMs'
+            'turnCount stepCount requestCount errorCount toolCount totalTokens inputTokens cacheReadTokens cacheWriteTokens outputTokens thinkingTokens costUsd savedUsd avgTps peakTps latestTps recentAvgTps cacheHitPercent latestCacheHitPercent cacheWindowMs cacheTtlSamples cacheAnomalyCount modelTimeMs toolTimeMs avgTtftMs latestTtftMs minTtftMs maxTtftMs p50TtftMs p95TtftMs ttftSamples recentAvgTtftMs warmAvgTtftMs warmTtftCount coldAvgTtftMs coldTtftCount ttftSharePercent latestTtftSharePercent ttftTimeMs streamingTimeMs retryCount retryDelayMs avgDurationMs latestDurationMs p50DurationMs maxDurationMs compactionCount peakContextTokens latestContextTokens lastStepContextDelta avgContextGrowthPerStep'
           ),
           speedSeries: list(rawStats.speedSeries, (p) => fields(p, 'model', 'idx tps timestampMs')).slice(-14),
           cacheSeries: list(rawStats.cacheSeries, (p) => fields(p, 'model', 'idx hitPercent cacheReadTokens totalInputTokens timestampMs')).slice(-14),
-          cacheDropAttribution: sanitizedDrop
+          ttftSeries: list(rawStats.ttftSeries, (p) => fields(p, 'model', 'idx ttftMs streamingMs cacheHitPercent retries timestampMs')).slice(-14),
+          durationSeries: list(rawStats.durationSeries, (p) => fields(p, 'model', 'idx durationMs retries timestampMs')).slice(-14),
+          contextSeries: list(rawStats.contextSeries, (p) => fields(p, 'model', 'idx usedTokens usedPercent timestampMs', 'compactionBefore')).slice(-14),
+          cacheDropAttribution: sanitizedDrop,
+          lastCompaction: sanitizedLastCompaction
         }
       : null;
     Object.assign(context, {
       accountId,
-      categories: list(s.context.categories, (c) => fields(c, 'label', 'tokens')),
+      categories: list(s.context.categories, (c) => {
+        const out = fields(c, 'label', 'tokens percent');
+        if (!out) return null;
+        if (Array.isArray(c.children) && c.children.length) {
+          const kids = list(c.children, (ch) => fields(ch, 'label', 'tokens percent')).slice(0, 12);
+          if (kids.length) out.children = kids;
+        }
+        return out;
+      }),
       ...(sanitizedStats ? { sessionStats: sanitizedStats } : {})
     });
   }
@@ -258,14 +273,23 @@ export function buildSanitizedRemoteLivePayload(s, { environmentId, machineLabel
         {
           ...fields(group, 'accountId displayName driver'),
           resetCredits: fields(group.resetCredits, '', 'availableCount nextExpiresAtMs'),
-          windows: list(group.windows, (w) =>
-            fields(
+          windows: list(group.windows, (w) => {
+            const out = fields(
               w,
               'label windowId poolKey poolLabel windowTag kind',
-              'usedPercent remainingPercent resetsAtMs remainingTimeMs windowDurationMins observedAtMs',
+              'usedPercent usedPercentExact remainingPercent resetsAtMs remainingTimeMs windowDurationMins observedAtMs',
               'isExpired isIdleFull'
-            )
-          )
+            );
+            if (out && w?.forecast && typeof w.forecast === 'object' && !Array.isArray(w.forecast)) {
+              out.forecast = fields(
+                w.forecast,
+                'paceStatus paceTone capacityStatus',
+                'cycleStartMs resetsAtMs durationMs elapsedMs remainingMs elapsedPercent remainingTimePercent burnRatePerDayPct safeDailyBudgetPct paceRatio projectedUsedPercent projectedSurplusPercent depletesAtMs timeToDepleteMs earlyDepleteMs minUsedPercentForCapacity usedPercentExact spentRequests pricedRequests spentCostUsd spentTokens estimatedTotalCostUsd estimatedRemainingCostUsd estimatedCostPer1PctUsd estimatedTotalTokens estimatedRemainingTokens',
+                'willExhaustBeforeReset includesRemoteSync quotaObservationStale'
+              );
+            }
+            return out;
+          })
         }
       ]
     : [];

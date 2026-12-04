@@ -634,14 +634,30 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
 
     const rawCats = (latest.context?.categories || []).filter(c => c.tokens > 0);
     const estSum = rawCats.reduce((acc, c) => acc + c.tokens, 0);
-    const categories = rawCats.map(c => {
-      const tokens = estSum > 0 ? Math.round((usedTokens * c.tokens) / estSum) : c.tokens;
-      return {
-        label: c.label,
-        tokens,
-        percent: maxTokens ? Number(((tokens / maxTokens) * 100).toFixed(1)) : null
-      };
-    });
+    const scale = estSum > 0 ? usedTokens / estSum : 1;
+    const categories = rawCats
+      .map(c => {
+        const tokens = Math.round(c.tokens * scale);
+        const children = (Array.isArray(c.children) ? c.children : [])
+          .filter(ch => ch && ch.tokens > 0 && ch.label)
+          .map(ch => {
+            const childTokens = Math.round(ch.tokens * scale);
+            return {
+              label: ch.label,
+              tokens: childTokens,
+              percent: maxTokens ? Number(((childTokens / maxTokens) * 100).toFixed(1)) : null
+            };
+          })
+          .sort((a, b) => b.tokens - a.tokens)
+          .slice(0, 12);
+        return {
+          label: c.label,
+          tokens,
+          percent: maxTokens ? Number(((tokens / maxTokens) * 100).toFixed(1)) : null,
+          ...(children.length ? { children } : {})
+        };
+      })
+      .sort((a, b) => b.tokens - a.tokens);
 
     const totalIn = latest.inputTokens + latest.cacheReadTokens;
     const latestCacheHitPercent = totalIn > 0 ? Number(((latest.cacheReadTokens / totalIn) * 100).toFixed(1)) : null;
@@ -676,6 +692,15 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
       const timestampMs = gTsCandidates.length
         ? Math.min(...gTsCandidates)
         : (Number.isInteger(g.lastStepIndex) ? pickStepTimestampMs(parsed.stepTimes.get(g.lastStepIndex), { preferEnd: true }) : null);
+      const gUsed = Number.isFinite(g.providerInputTokens) && g.providerInputTokens > 0
+        ? g.providerInputTokens
+        : (g.context?.usedTokens ?? null);
+      const gRawMax = g.context?.maxTokens > 0 ? g.context.maxTokens : null;
+      const gMax = gRawMax != null && (gUsed == null || gUsed <= gRawMax) ? gRawMax : null;
+      const gRetries = g.error
+        ? Math.max(g.retries, Math.max(0, g.retryErrors.length - 1))
+        : Math.max(g.retries, g.retryErrors.length);
+      const gRetryDelayMs = computeAntigravityRetryDelayMs(g, parsed.stepTimes, gRetries);
       return {
         executionId: g.executionId,
         accountId,
@@ -688,6 +713,8 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
         cacheWriteTokens: 0,
         outputTokens: g.outputTokens,
         thinkingTokens: g.thinkingTokens,
+        contextUsedTokens: gUsed,
+        contextMaxTokens: gMax,
         costUsd: gCost.costUsd,
         savedUsd: gCost.savedUsd,
         ttftMs: g.ttftMs,
@@ -695,6 +722,8 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
         durationMs: gDurationMs,
         tps: gSpeed.tps,
         tpsKind: gSpeed.tpsKind,
+        retries: gRetries,
+        retryDelayMs: gRetryDelayMs,
         compactionBefore
       };
     });
@@ -703,7 +732,8 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
     const usageSummary = summarizeThreadUsageMetrics(normalizedGens.slice().reverse());
     const sessionStats = summarizeSessionStats(normalizedGens, {
       stepCount: parsed.stepTimes.size > 0 ? parsed.stepTimes.size : null,
-      latestCacheHitPercent: cacheHitPercent
+      latestCacheHitPercent: cacheHitPercent,
+      compactions: parsed.compactionStepIndices.length
     });
 
     const times = latest.stepIndices.map(i => parsed.stepTimes.get(i)).filter(Boolean);
