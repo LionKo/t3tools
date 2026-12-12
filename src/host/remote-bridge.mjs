@@ -7,7 +7,8 @@ import { isIP } from 'node:net';
 import { createHash, randomBytes as bytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { execFile, execFileSync } from 'node:child_process';
+import { authenticate, challenge, discoverMesh, isMeshIp, nodeName, routesFor } from './bridge-mesh.mjs';
+import { execFileSync } from 'node:child_process';
 import {
   buildSanitizedRemoteLivePayload,
   validateRemoteLivePayload,
@@ -110,59 +111,6 @@ function cleanLabelCandidate(raw) {
   return text;
 }
 
-function pickTailscaleNodeName(node) {
-  if (!node || typeof node !== 'object') return '';
-  const host = cleanLabelCandidate(node.HostName);
-  if (host && !/^localhost(?:\.localdomain)?$/i.test(host)) return host;
-  const dns = cleanLabelCandidate(node.DNSName).replace(/\.+$/, '');
-  if (dns) {
-    const first = cleanLabelCandidate(dns.split('.')[0]);
-    if (first && !/^localhost$/i.test(first)) return first;
-  }
-  return '';
-}
-
-function parseTailscaleStatusJson(raw) {
-  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-  const peersByIp = new Map();
-  const selfName = pickTailscaleNodeName(parsed?.Self);
-  for (const ip of Array.isArray(parsed?.Self?.TailscaleIPs) ? parsed.Self.TailscaleIPs : []) {
-    const cleanIp = String(ip || '').trim().toLowerCase();
-    if (cleanIp && selfName) peersByIp.set(cleanIp, selfName);
-  }
-  for (const peer of Object.values(parsed?.Peer || {})) {
-    const name = pickTailscaleNodeName(peer);
-    if (!name) continue;
-    for (const ip of Array.isArray(peer?.TailscaleIPs) ? peer.TailscaleIPs : []) {
-      const cleanIp = String(ip || '').trim().toLowerCase();
-      if (cleanIp) peersByIp.set(cleanIp, name);
-    }
-  }
-  return { selfName, peersByIp };
-}
-
-function defaultTailscaleProbe() {
-  return new Promise((resolve) => {
-    try {
-      execFile(
-        'tailscale',
-        ['status', '--json'],
-        { windowsHide: true, encoding: 'utf8', timeout: 2500, maxBuffer: 1024 * 1024 },
-        (err, stdout) => {
-          if (err || !stdout) return resolve({ selfName: '', peersByIp: new Map() });
-          try {
-            resolve(parseTailscaleStatusJson(stdout));
-          } catch {
-            resolve({ selfName: '', peersByIp: new Map() });
-          }
-        }
-      );
-    } catch {
-      resolve({ selfName: '', peersByIp: new Map() });
-    }
-  });
-}
-
 function readT3EnvironmentLabel(paths) {
   const files = [paths?.serverRuntimePath, paths?.settingsPath].filter(Boolean);
   for (const file of files) {
@@ -200,25 +148,29 @@ function savePrivate(path, data) {
   }
 }
 
-function selectInterface(cfg, getInterfaces) {
+function selectInterface(cfg, getInterfaces, directory) {
   if (cfg.bindMode === 'custom') return { host: cfg.bindHost };
   if (cfg.bindMode === 'all') return { host: '0.0.0.0' };
   const candidates = [];
   for (const [name, addresses] of Object.entries(getInterfaces())) {
     const ips = (addresses || []).filter((a) => !a.internal).map((a) => a.address);
-    const tail = ips.filter(
-      (ip) => /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip) || /^fd7a:115c:a1e0:/i.test(ip)
-    );
+    const tail = ips.filter(isMeshIp);
     const lan = ips.filter((ip) => /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(ip));
     const choices = cfg.bindMode === 'lan' ? lan : tail;
-    if (choices.length)
+    if (choices.length) {
+      const address = choices.find((ip) => isIP(ip) === 4) || choices[0];
+      const provider = directory.local?.find(n => choices.includes(n.ip))?.provider?.toLowerCase() ||
+        name.toLowerCase().replace(/\s+\d+$/, '');
       candidates.push({
         name,
-        address: choices.find((ip) => isIP(ip) === 4) || choices[0],
-        trusted: cfg.bindMode === 'lan' || /tailscale/i.test(name)
+        address,
+        trusted: cfg.bindMode === 'lan' || (['tailscale', 'prismdesk'].includes(provider) &&
+          (cfg.bindMode === 'auto' || cfg.bindMode === provider))
       });
+    }
   }
   const trusted = candidates.filter((c) => c.trusted);
+  if (trusted.length && cfg.bindMode !== 'lan') return { hosts: trusted.map(c => c.address), candidates };
   if (trusted.length === 1) return { host: trusted[0].address, candidates };
   return { state: candidates.length ? 'ambiguous_interface' : 'waiting_interface', candidates };
 }
@@ -232,7 +184,7 @@ export function createRemoteBridge({
   now = Date.now,
   networkInterfaces = interfaces,
   hostnameFn = osHostname,
-  tailscaleProbe = defaultTailscaleProbe,
+  tailscaleProbe = discoverMesh,
   createHttpListener = http.createServer,
   dnsLookup = lookup,
   httpRequest = (url, opts, cb) => (url.protocol === 'https:' ? https : http).request(url, opts, cb),
@@ -243,7 +195,6 @@ export function createRemoteBridge({
   let cfg = settings.get().remoteBridge,
     epoch = 0,
     timer,
-    server,
     state = 'disabled',
     boundHost = '',
     candidates = [],
@@ -256,6 +207,8 @@ export function createRemoteBridge({
   let tsDirectory = { selfName: '', peersByIp: new Map() },
     tsFetchedAt = -Infinity,
     tsInflight = null;
+  const listeners = new Map(), routes = new Map(), seenNonces = new Map();
+  const checks = new Map(), retryAt = new Map();
   const inflight = new Map(),
     cache = new Map(),
     penalties = new Map(),
@@ -327,7 +280,7 @@ export function createRemoteBridge({
 
   function refreshTailscaleDirectory(force = false) {
     if (stopped || typeof tailscaleProbe !== 'function') return Promise.resolve(tsDirectory);
-    if (!force && now() - tsFetchedAt < 60000) return Promise.resolve(tsDirectory);
+    if (!force && now() - tsFetchedAt < 12000) return Promise.resolve(tsDirectory);
     if (tsInflight) return tsInflight;
     const p = Promise.resolve()
       .then(() => tailscaleProbe())
@@ -335,6 +288,7 @@ export function createRemoteBridge({
         if (!stopped && res && typeof res === 'object') {
           tsDirectory = {
             selfName: cleanLabelCandidate(res.selfName),
+            nodes: res.nodes || [], local: res.local || [],
             peersByIp: res.peersByIp instanceof Map ? res.peersByIp : new Map(Object.entries(res.peersByIp || {}))
           };
           tsFetchedAt = now();
@@ -367,7 +321,7 @@ export function createRemoteBridge({
   function peerTailscaleName(peer) {
     if (!peer?.url || !tsDirectory.peersByIp?.size) return '';
     try {
-      const host = new URL(peer.url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      const host = new URL(routes.get(peer.id)?.url || peer.url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
       return cleanLabelCandidate(tsDirectory.peersByIp.get(host));
     } catch {
       return '';
@@ -381,7 +335,7 @@ export function createRemoteBridge({
     if (reported) return reported;
     const observed = cleanLabelCandidate(observedPeerLabels.get(peer?.id));
     if (observed) return observed;
-    return peerTailscaleName(peer);
+    return peerTailscaleName(peer) || peer?.autoHost || '';
   }
 
   function localEnvironmentId(fresh = false) {
@@ -456,6 +410,8 @@ export function createRemoteBridge({
     return {
       state,
       boundHost,
+      boundHosts: [...listeners.keys()],
+      peerRoutes: Object.fromEntries(routes),
       message:
         {
           port_in_use: 'Bridge port is already in use',
@@ -485,6 +441,7 @@ export function createRemoteBridge({
         maxHeaderSize: 8192
       },
       async (req, res) => {
+        let auth;
         const send = (n, obj, { etag = '' } = {}) => {
           const headers = {
             'Content-Type': 'application/json',
@@ -503,12 +460,14 @@ export function createRemoteBridge({
             headers['Content-Encoding'] = 'gzip';
             headers.Vary = 'Accept-Encoding';
           }
+          if (auth) headers['x-bridge-proof'] = auth.response(n, etag, bodyBuf);
           res.writeHead(n, headers);
           res.end(bodyBuf);
         };
         const error = (n, code) => send(n, { ok: false, code, error: code });
         const token = req.headers.authorization?.match(/^Bearer ([0-9a-f]{64})$/)?.[1];
-        if (!token || !timingSafeEqual(digest(token), digest(secret.serverToken)))
+        if (req.headers['x-bridge-nonce']) auth = authenticate(req, secret.serverToken, localEnvironmentId(), seenNonces);
+        if (!auth && (!token || !timingSafeEqual(digest(token), digest(secret.serverToken))))
           return error(401, 'UNAUTHORIZED');
         if (generation !== epoch || stopped) return error(503, 'DATA_UNAVAILABLE');
         if (now() - reset >= 1000) {
@@ -543,6 +502,7 @@ export function createRemoteBridge({
           const etag = computeLivePayloadEtag(payload);
           if (etag && req.headers['if-none-match'] === etag) {
             res.writeHead(304, {
+              ...(auth ? { 'x-bridge-proof': auth.response(304, etag, '') } : {}),
               'Cache-Control': 'no-store',
               'X-Content-Type-Options': 'nosniff',
               ETag: etag
@@ -565,61 +525,77 @@ export function createRemoteBridge({
     listener.maxConnections = 32;
     return listener;
   }
-  async function closeServer() {
-    const old = server;
-    server = null;
-    boundHost = '';
-    if (old)
+  async function closeServer(keep = []) {
+    for (const [host, old] of listeners) {
+      if (keep.includes(host)) continue;
+      listeners.delete(host);
       await new Promise((resolve) => {
         old.close(resolve);
         old.closeAllConnections();
       });
+    }
+    boundHost = listeners.keys().next().value || '';
   }
   async function reconcile(generation) {
     if (generation !== epoch) return;
-    if (!stopped && (cfg.server.enabled || cfg.peers.length)) {
-      refreshTailscaleDirectory();
-    }
-    if (!cfg.server.enabled || stopped) {
+    if (stopped || (!cfg.server.enabled && !cfg.peers.some(p => p.enabled && p.autoDiscover))) {
       await closeServer();
       state = 'disabled';
+      if (!stopped && cfg.peers.length) refreshTailscaleDirectory();
       return;
     }
+    await refreshTailscaleDirectory(true);
+    if (generation !== epoch) return;
     try {
-      if (cfg.server.port === getLocalPort()) fail('EADDRINUSE');
-      serverToken();
-      const selected = selectInterface(cfg.server, networkInterfaces);
-      candidates = selected.candidates || [];
-      if (boundHost !== selected.host || !server) {
-        await closeServer();
-        if (generation !== epoch) return;
+      if (!cfg.server.enabled) state = 'disabled';
+      else {
+        if (cfg.server.port === getLocalPort()) fail('EADDRINUSE');
+        serverToken();
+        const selected = selectInterface(cfg.server, networkInterfaces, tsDirectory);
+        candidates = selected.candidates || [];
+        const hosts = selected.hosts || (selected.host ? [selected.host] : []);
+        await closeServer(hosts);
         state = selected.state || 'waiting_interface';
-        if (selected.host) {
+        for (const host of hosts) {
+          if (generation !== epoch) return;
+          if (listeners.has(host)) continue;
           const s = makeServer();
-          server = s;
-          await new Promise((resolve, reject) => {
-            s.once('error', reject);
-            s.listen(cfg.server.port, selected.host, resolve);
-          });
-          boundHost = selected.host;
+          try {
+            await new Promise((resolve, reject) => {
+              s.once('error', reject);
+              s.listen(cfg.server.port, host, resolve);
+            });
+            listeners.set(host, s);
+          } catch (e) {
+            s.close();
+            state = e.code === 'EADDRINUSE' ? 'port_in_use' :
+              e.code === 'EADDRNOTAVAIL' ? 'waiting_interface' : 'unavailable';
+          }
+        }
+        boundHost = listeners.keys().next().value || '';
+        if (boundHost) {
           state = 'listening';
           attempt = 0;
         }
       }
     } catch (e) {
       await closeServer();
-      state =
-        (e.code || e.message) === 'EADDRINUSE'
-          ? 'port_in_use'
-          : e.code === 'EADDRNOTAVAIL'
-            ? 'waiting_interface'
-            : 'unavailable';
+      state = (e.code || e.message) === 'EADDRINUSE' ? 'port_in_use' : 'unavailable';
     }
-    if (generation === epoch && cfg.server.enabled && !stopped) {
-      const delay = state === 'listening' ? 15000 : delays[Math.min(attempt++, 3)];
-      timer = schedule(() => (lifecycle = lifecycle.then(() => reconcile(generation))), delay);
-      timer?.unref?.();
+    if (generation !== epoch || stopped) return;
+    let delay = !cfg.server.enabled || state === 'listening' ? 15000 : delays[Math.min(attempt++, 3)];
+    for (const p of cfg.peers) {
+      if (!p.enabled || !p.autoDiscover) continue;
+      const retry = retryAt.get(p.id);
+      const changed = retry?.ips !== routesFor(p, tsDirectory).map(r => r.url).join(',');
+      if (!retry || changed || retry.time <= now()) {
+        try { checkPeer(p, peerToken(p)).catch(() => {}); } catch { routes.delete(p.id); }
+      }
+      if (!routes.has(p.id)) delay = Math.min(delay, retry && !changed && retry.time > now()
+        ? Math.max(500, retry.time - now()) : delays[0]);
     }
+    timer = schedule(() => (lifecycle = lifecycle.then(() => reconcile(generation))), delay);
+    timer?.unref?.();
   }
   function configure() {
     const generation = ++epoch;
@@ -631,6 +607,9 @@ export function createRemoteBridge({
     for (const c of controllers) c.abort();
     for (const rt of [...retryTimers]) rt.cancel();
     destroyPeerAgents();
+    checks.clear();
+    retryAt.clear();
+    routes.clear();
     cache.clear();
     inflight.clear();
     penalties.clear();
@@ -655,7 +634,7 @@ export function createRemoteBridge({
     const host = url.hostname.replace(/^\[|\]$/g, '');
     const c = new AbortController();
     controllers.add(c);
-    const timeout = schedule(() => c.abort(), REQUEST_TIMEOUT_MS);
+    const timeout = schedule(() => c.abort(), peer.autoHost && !withMeta ? 3000 : REQUEST_TIMEOUT_MS);
     try {
       const work = async () => {
         const ips = isIP(host) ? [{ address: host }] : await dnsLookup(host, { all: true, verbatim: true });
@@ -671,8 +650,9 @@ export function createRemoteBridge({
         )
           fail('invalidAddress');
         const address = ips[0].address;
+        const auth = peer.autoHost ? challenge(token, localEnvironmentId(), peer.environmentId, path, etag) : null;
         const headers = {
-          Authorization: 'Bearer ' + token,
+          ...(auth ? auth.headers : { Authorization: 'Bearer ' + token }),
           'Accept-Encoding': 'gzip'
         };
         if (etag) headers['If-None-Match'] = etag;
@@ -700,13 +680,16 @@ export function createRemoteBridge({
                 } else chunks.push(chunk);
               });
               res.on('end', () => {
+                const wire = Buffer.concat(chunks);
+                if (auth && !auth.verify(res.statusCode, res.headers?.etag || '', wire, res.headers?.['x-bridge-proof']))
+                  return reject(new Error('identityMismatch'));
                 if (res.statusCode === 401) return reject(new Error('unauthorized'));
                 if (res.statusCode === 304) {
                   if (!etag || !withMeta) return reject(new Error('incompatible'));
                   const resEtag = typeof res.headers?.etag === 'string' ? res.headers.etag : etag;
                   return resolve({ notModified: true, etag: resEtag });
                 }
-                let rawBuf = Buffer.concat(chunks);
+                let rawBuf = wire;
                 const enc = String(res.headers?.['content-encoding'] || '').toLowerCase().trim();
                 if (enc === 'gzip') {
                   try {
@@ -767,6 +750,44 @@ export function createRemoteBridge({
     const entry = secrets().peers?.[p.id];
     return entry?.environmentId === p.environmentId && entry.url === p.url ? entry.token : '';
   }
+  // Keep the original URL as the credential anchor. Discovered routes live only in memory.
+  async function checkPeer(peer, token, force = false) {
+    if (!peer.autoDiscover) return verify(peer, token);
+    if (checks.has(peer.id)) return checks.get(peer.id);
+    const generation = epoch;
+    const job = (async () => {
+      const directory = await refreshTailscaleDirectory(force);
+      const options = routesFor(peer, directory, routes.get(peer.id)?.url);
+      let failure = 'offline';
+      for (const route of options) {
+        if (generation !== epoch) fail('reconfigured');
+        try {
+          const info = await verify({ ...peer, url: route.url }, token);
+          if (generation !== epoch) fail('reconfigured');
+          if (peer.id) {
+            if (routes.has(peer.id) && routes.get(peer.id).url !== route.url) destroyPeerAgents(peer.id);
+            routes.set(peer.id, route);
+            penalties.delete(peer.id);
+            retryAt.delete(peer.id);
+            if (info.machineLabel) observedPeerLabels.set(peer.id, cleanLabelCandidate(info.machineLabel));
+          }
+          return info;
+        } catch (error) {
+          if (permanent.has(error.message)) failure = error.message;
+        }
+      }
+      if (generation === epoch && peer.id) {
+        routes.delete(peer.id);
+        destroyPeerAgents(peer.id);
+        const attempt = Math.min((retryAt.get(peer.id)?.attempt ?? -1) + 1, 3);
+        retryAt.set(peer.id, { attempt, time: now() + delays[attempt], ips: options.map(r => r.url).join(',') });
+      }
+      fail(failure);
+    })();
+    if (peer.id) checks.set(peer.id, job);
+    try { return await job; }
+    finally { if (checks.get(peer.id) === job) checks.delete(peer.id); }
+  }
   async function remoteData(peer, threadId) {
     const key = JSON.stringify([peer.id, threadId]);
     const penalty = penalties.get(peer.id);
@@ -778,8 +799,10 @@ export function createRemoteBridge({
       let result, ttl;
       const prevGood = lastGood.get(key) || null;
       const fetchOnce = async (useEtag = true) => {
+        if (peer.autoDiscover && !routes.has(peer.id)) await checkPeer(peer, peerToken(peer), true);
+        if (generation !== epoch) fail('reconfigured');
         const res = await request(
-          peer,
+          peer.autoDiscover ? { ...peer, url: routes.get(peer.id).url } : peer,
           peerToken(peer),
           '/api/remote/live?threadId=' + encodeURIComponent(threadId),
           { etag: useEtag ? (prevGood?.etag || '') : '', withMeta: true }
@@ -805,7 +828,11 @@ export function createRemoteBridge({
         try {
           fetched = await fetchOnce(true);
         } catch (firstErr) {
-          if (generation !== epoch || stopped || !isRetryableError(firstErr)) throw firstErr;
+          if (generation !== epoch || stopped) throw firstErr;
+          if (peer.autoDiscover && firstErr.message !== 'threadNotFound' && routes.has(peer.id)) {
+            routes.delete(peer.id);
+            await checkPeer(peer, peerToken(peer), true);
+          } else if (!isRetryableError(firstErr)) throw firstErr;
           if (firstErr.reusedSocket) {
             destroyPeerAgents(peer.id);
           } else {
@@ -865,7 +892,7 @@ export function createRemoteBridge({
             penalties.set(peer.id, {
               status,
               attempt: n,
-              until: permanent.has(status) ? Infinity : now() + delays[n]
+              until: permanent.has(status) && !peer.autoDiscover ? Infinity : now() + delays[n]
             });
           }
         }
@@ -935,6 +962,7 @@ export function createRemoteBridge({
     const allowLoopbackTunnel = params.allowLoopbackTunnel === true;
     return {
       ...p,
+      ...(p.autoHost ? { autoDiscover: true } : {}),
       allowLoopbackTunnel,
       url: validateRemoteOrigin(p.url, {
         allowLoopbackTunnel,
@@ -963,6 +991,9 @@ export function createRemoteBridge({
           url,
           environmentId: localEnvironmentId(true),
           label: effectiveLocalMachineLabel(),
+          ...(['auto', 'tailscale', 'prismdesk'].includes(cfg.server.bindMode) && !cfg.server.advertiseUrl &&
+            /^[a-z0-9_-]+$/.test(nodeName(tsDirectory.selfName || hostnameFn()))
+            ? { autoHost: nodeName(tsDirectory.selfName || hostnameFn()) } : {}),
           token: serverToken()
         })
       };
@@ -984,7 +1015,7 @@ export function createRemoteBridge({
       let verifiedInfo = null;
       if (test) {
         try {
-          verifiedInfo = await verify(input, token);
+          verifiedInfo = await checkPeer(input, token, true);
           status = 'verified';
         } catch (e) {
           status = permanent.has(e.message) ? e.message : 'offline';
@@ -1006,7 +1037,7 @@ export function createRemoteBridge({
                   }
             )
           );
-          if (permanent.has(status)) penalties.set(peer.id, { status, until: Infinity, attempt: 0 });
+          if (!peer.autoDiscover && permanent.has(status)) penalties.set(peer.id, { status, until: Infinity, attempt: 0 });
         }
         return { verified: status === 'verified', status };
       }
@@ -1016,6 +1047,7 @@ export function createRemoteBridge({
         environmentId: input.environmentId,
         label: cleanLabelCandidate(params.label ?? input.label ?? old?.label ?? ''),
         url: input.url,
+        ...(input.autoHost ? { autoHost: input.autoHost, autoDiscover: true } : {}),
         enabled: params.enabled ?? old?.enabled ?? true,
         allowLoopbackTunnel: input.allowLoopbackTunnel,
         verified: status === 'verified',
@@ -1034,7 +1066,7 @@ export function createRemoteBridge({
       });
       try {
         await savePeers(peers);
-        if (permanent.has(status)) penalties.set(next.id, { status, until: Infinity, attempt: 0 });
+        if (!next.autoDiscover && permanent.has(status)) penalties.set(next.id, { status, until: Infinity, attempt: 0 });
       } catch (e) {
         persist(previous);
         throw e;
@@ -1055,7 +1087,18 @@ export function createRemoteBridge({
       return { peer: updatedPeer, status: getStatus() };
     }
     if (action === 'toggleRemoteBridgePeer') {
-      await savePeers(cfg.peers.map((p) => (p !== peer ? p : { ...p, enabled: params.enabled })));
+      const patch = typeof params.autoDiscover === 'boolean' ? { autoDiscover: params.autoDiscover } : { enabled: params.enabled };
+      if (patch.autoDiscover === false && routes.has(peer.id) && peer.autoHost) {
+        // Pin only a route authenticated in this process, never an address supplied by the UI.
+        patch.url = routes.get(peer.id).url;
+        const previous = secrets(), token = peerToken(peer);
+        if (!token) fail('unauthorized');
+        persist({ ...previous, peers: { ...previous.peers, [peer.id]: { ...previous.peers[peer.id], url: patch.url } } });
+        try { await savePeers(cfg.peers.map(p => p === peer ? { ...p, ...patch } : p)); }
+        catch (err) { persist(previous); throw err; }
+      } else {
+        await savePeers(cfg.peers.map(p => p === peer ? { ...p, ...patch } : p));
+      }
       return getStatus();
     }
     if (action === 'removeRemoteBridgePeer') {

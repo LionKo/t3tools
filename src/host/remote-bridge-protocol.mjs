@@ -98,12 +98,14 @@ function label(s) {
   return s;
 }
 function pairing(p) {
-  keys(p, ['v', 'environmentId', 'label', 'url', 'token']);
+  keys(p, ['v', 'environmentId', 'label', 'url', 'token', 'autoHost']);
   requireValid(p.v === 1 && isValidEnvironmentId(p.environmentId) && validToken(p.token));
   requireValid(
     [p.environmentId, p.label, p.url].every((value) => typeof value === 'string' && !value.includes(p.token))
   );
+  if (p.autoHost !== undefined) requireValid(/^[a-zA-Z0-9_-]{1,63}$/.test(p.autoHost) && typeof p.autoHost === 'string');
   return {
+    ...(p.autoHost ? { autoHost: p.autoHost } : {}),
     v: 1,
     environmentId: p.environmentId,
     label: label(p.label),
@@ -134,7 +136,7 @@ export function sanitizeBridgeConfig(config) {
     keys(s, ['enabled', 'port', 'bindMode', 'bindHost', 'advertiseUrl', 'machineLabel']);
     if ('enabled' in s) requireValid(typeof s.enabled === 'boolean');
     if ('port' in s) requireValid(Number.isInteger(s.port) && s.port >= 1024 && s.port <= 65535);
-    if ('bindMode' in s) requireValid(['tailscale', 'lan', 'all', 'custom'].includes(s.bindMode));
+    if ('bindMode' in s) requireValid(['auto', 'tailscale', 'prismdesk', 'lan', 'all', 'custom'].includes(s.bindMode));
     if ('bindHost' in s) requireValid(s.bindHost === '' || isIP(s.bindHost));
     if ('machineLabel' in s) label(s.machineLabel);
     out.server = { ...s };
@@ -154,7 +156,7 @@ export function sanitizeBridgeConfig(config) {
         'enabled',
         'allowLoopbackTunnel',
         'verified',
-        'lastVerifiedAtMs'
+        'lastVerifiedAtMs', 'autoHost', 'autoDiscover'
       ]);
       requireValid(
         isValidEnvironmentId(p.id) &&
@@ -162,6 +164,8 @@ export function sanitizeBridgeConfig(config) {
           !ids.has(p.id) &&
           !envs.has(p.environmentId)
       );
+      if ('autoHost' in p) requireValid(typeof p.autoHost === 'string' && /^[a-zA-Z0-9_-]{1,63}$/.test(p.autoHost));
+      if ('autoDiscover' in p) requireValid(typeof p.autoDiscover === 'boolean' && (!p.autoDiscover || !!p.autoHost));
       ids.add(p.id);
       envs.add(p.environmentId);
       requireValid([p.enabled, p.allowLoopbackTunnel, p.verified].every((v) => typeof v === 'boolean'));

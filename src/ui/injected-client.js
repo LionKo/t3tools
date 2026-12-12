@@ -3306,15 +3306,16 @@
       }
       return;
     }
-    if (target?.dataset?.bridgePeerToggle) {
-      const peerId = target.dataset.bridgePeerToggle;
+    if (target?.dataset?.bridgePeerToggle || target?.dataset?.bridgeDiscover) {
+      const discover = target.dataset.bridgeDiscover;
+      const peerId = discover || target.dataset.bridgePeerToggle;
       const enabled = Boolean(target.checked);
       try {
-        await callRpc('toggleRemoteBridgePeer', { peerId, enabled });
+        await callRpc('toggleRemoteBridgePeer', discover ? { peerId, autoDiscover: enabled } : { peerId, enabled });
         await fetchOverlayStatus({ fresh: false });
         renderDashboardOverlay();
         pollLive({ force: true });
-        showOverlayToast(enabled ? '已启用远端节点' : '已停用远端节点');
+        showOverlayToast(discover ? (enabled ? '已开启自动发现' : '已切换为固定地址') : enabled ? '已启用远端节点' : '已停用远端节点');
       } catch (err) {
         showOverlayToast(formatRemoteBridgeErrorMessage(err?.message));
         renderDashboardOverlay();

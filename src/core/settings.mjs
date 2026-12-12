@@ -31,7 +31,7 @@ export const DEFAULT_SETTINGS = {
     checkIntervalMinutes: 60,
     skippedVersion: ''
   },
-  remoteBridge: { server: { enabled: false, port: 17374, bindMode: 'tailscale', bindHost: '', advertiseUrl: '', machineLabel: '' }, peers: [] },
+  remoteBridge: { server: { enabled: false, port: 17374, bindMode: 'auto', bindHost: '', advertiseUrl: '', machineLabel: '' }, peers: [] },
   multiMachineSync: {
     enabled: false,
     syncDir: '',

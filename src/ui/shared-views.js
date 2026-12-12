@@ -7482,7 +7482,7 @@ function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, 
   const st = statusData?.remoteBridge || {};
 
   const enabled = Boolean(srv.enabled);
-  const bindMode = ['tailscale', 'lan', 'all', 'custom'].includes(srv.bindMode) ? srv.bindMode : 'tailscale';
+  const bindMode = ['auto', 'tailscale', 'prismdesk', 'lan', 'all', 'custom'].includes(srv.bindMode) ? srv.bindMode : 'auto';
   const port = Number.isInteger(Number(srv.port)) && Number(srv.port) >= 1024 ? Number(srv.port) : 17374;
   const bindHost = String(srv.bindHost || '');
   const advertiseUrl = String(srv.advertiseUrl || '');
@@ -7515,6 +7515,7 @@ function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, 
     if (!enabled) return '默认关闭。开启后供另一台电脑实时查看本机速度、上下文、步骤与额度。';
     if (state === 'listening') {
       const shownHost = boundHost.includes(':') ? `[${boundHost}]` : boundHost;
+      if (st.boundHosts?.length > 1) return '已监听 ' + st.boundHosts.join('、') + ' · 端口 ' + port;
       const shownUrl = advertiseUrl || (shownHost ? `http://${shownHost}:${port}` : '');
       const fpText = fingerprint ? ` · 指纹 ${fingerprint}` : '';
       return `已就绪 · 监听 ${shownHost || '0.0.0.0'}:${port}${shownUrl ? ` · ${shownUrl}` : ''}${fpText}`;
@@ -7557,13 +7558,15 @@ function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, 
   const peersHtml = peers.length ? `
     <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
       ${peers.map(p => {
-        const lastTest = peerTestStatus[p.id];
+        const route = st.peerRoutes?.[p.id];
+        const lastTest = route ? '' : peerTestStatus[p.id];
         const manualLabel = String(p.label || '').trim();
         const autoLabel = String(peerResolvedLabels[p.id] || '').trim();
         const shownLabel = manualLabel || autoLabel || '远端电脑';
         const isAutoLabel = !manualLabel && Boolean(autoLabel);
         const badge = !p.enabled
           ? '<span class="pt-badge pt-badge-muted">已停用</span>'
+          : route ? '<span class="pt-badge pt-badge-ok">已连接</span>'
           : lastTest === 'unauthorized'
             ? '<span class="pt-badge pt-badge-danger">鉴权失败</span>'
             : lastTest === 'identityMismatch'
@@ -7572,6 +7575,7 @@ function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, 
                 ? '<span class="pt-badge pt-badge-warn">版本不兼容</span>'
                 : lastTest === 'offline'
                   ? '<span class="pt-badge pt-badge-warn">离线</span>'
+                  : p.autoDiscover ? '<span class="pt-badge pt-badge-warn">等待连接</span>'
                   : p.verified
                   ? '<span class="pt-badge pt-badge-ok">已验证</span>'
                   : '<span class="pt-badge pt-badge-warn">待验证</span>';
@@ -7584,9 +7588,10 @@ function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, 
                 ${badge}
                 <span class="pt-muted pt-mono" style="font-size:10.5px;" title="${esc(p.environmentId)}">${esc(String(p.environmentId || '').slice(0, 8))}</span>
               </div>
-              <div class="pt-muted pt-mono" style="font-size:11px;margin-top:2px;word-break:break-all;">${esc(p.url)}${p.allowLoopbackTunnel ? ' · 本地隧道' : ''}</div>
+              <div class="pt-muted pt-mono" style="font-size:11px;margin-top:2px;word-break:break-all;">${route ? esc(route.provider) + ' · ' + esc(route.url) : p.autoDiscover ? esc(p.autoHost) : esc(p.url)}${p.allowLoopbackTunnel ? ' · 本地隧道' : ''}</div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex:none;">
+              ${p.autoHost ? `<label style="font-size:11px;display:flex;align-items:center;gap:3px;"><input type="checkbox" data-bridge-discover="${esc(p.id)}" ${p.autoDiscover ? 'checked' : ''}/>自动发现</label>` : ''}
               <label class="pt-switch" title="${p.enabled ? '停用此节点' : '启用此节点'}">
                 <input type="checkbox" data-bridge-peer-toggle="${esc(p.id)}" ${p.enabled ? 'checked' : ''} />
                 <span class="pt-switch-track"></span>
@@ -7622,10 +7627,12 @@ function renderRemoteBridgeCardHtml(statusData = null, fallbackSettings = null, 
           <div style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <div>
               <div class="setting-label">监听方式与地址</div>
-              <div class="setting-desc">默认仅绑定 Tailscale 专网；使用反代/隧道时可填写对端可达地址</div>
+              <div class="setting-desc">自动识别 Tailscale 和 PrismDesk 整机虚拟网卡</div>
             </div>
             <select class="pt-select" aria-label="监听方式" data-bridge-server="bindMode" style="max-width:240px;">
-              <option value="tailscale"${bindMode === 'tailscale' ? ' selected' : ''}>Tailscale 专网（推荐）</option>
+              <option value="auto"${bindMode === 'auto' ? ' selected' : ''}>专网自动识别（推荐）</option>
+              <option value="tailscale"${bindMode === 'tailscale' ? ' selected' : ''}>仅 Tailscale</option>
+              <option value="prismdesk"${bindMode === 'prismdesk' ? ' selected' : ''}>仅 PrismDesk</option>
               <option value="lan"${bindMode === 'lan' ? ' selected' : ''}>局域网网卡</option>
               <option value="custom"${bindMode === 'custom' ? ' selected' : ''}>指定网卡 IP</option>
               <option value="all"${bindMode === 'all' ? ' selected' : ''}>全部接口（高级，需填可达地址）</option>

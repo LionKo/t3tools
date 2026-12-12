@@ -540,7 +540,7 @@ test('embedded pairing modal works in Electron without window.prompt using close
             remoteBridge: {
               server: { enabled: true, port: 17374, bindMode: 'tailscale', bindHost: '', advertiseUrl: '', machineLabel: 'ReadyToWork' },
               peers: upserts.length
-                ? [{ id: 'p2', environmentId: ENV_B, label: 'Knight', url: 'http://100.71.86.74:17374', enabled: true, allowLoopbackTunnel: false, verified: true, lastVerifiedAtMs: Date.now() }]
+                ? [{ id: 'p2', environmentId: ENV_B, label: 'Knight', url: 'http://100.64.1.74:17374', enabled: true, allowLoopbackTunnel: false, verified: true, lastVerifiedAtMs: Date.now() }]
                 : []
             }
           },
@@ -556,7 +556,7 @@ test('embedded pairing modal works in Electron without window.prompt using close
       }
       if (req.action === 'upsertRemoteBridgePeer') {
         upserts.push(req.params);
-        return { id: 'p2', environmentId: ENV_B, label: 'Knight', url: 'http://100.71.86.74:17374', verified: true, verifyStatus: 'verified' };
+        return { id: 'p2', environmentId: ENV_B, label: 'Knight', url: 'http://100.64.1.74:17374', verified: true, verifyStatus: 'verified' };
       }
       if (req.action === 'testRemoteBridgePeer') {
         tests.push(req.params);
@@ -642,6 +642,7 @@ test('embedded pairing modal works in Electron without window.prompt using close
 
 test('embedded settings shows auto-detected peer label and supports renaming via closed modal without window.prompt', async t => {
   const renames = [];
+  const toggles = [];
   let currentPeerLabel = '';
 
   const h = createCdpHarness({
@@ -655,7 +656,7 @@ test('embedded settings shows auto-detected peer label and supports renaming via
           settings: {
             remoteBridge: {
               server: { enabled: true, port: 17374, bindMode: 'tailscale', bindHost: '', advertiseUrl: '', machineLabel: '' },
-              peers: [{ id: 'p-knight', environmentId: ENV_B, label: currentPeerLabel, url: 'http://100.71.86.74:17374', enabled: true, allowLoopbackTunnel: false, verified: true, lastVerifiedAtMs: Date.now() }]
+              peers: [{ id: 'p-knight', environmentId: ENV_B, label: currentPeerLabel, url: 'http://100.64.1.74:17374', autoHost:'knight', autoDiscover:true, enabled: true, allowLoopbackTunnel: false, verified: true, lastVerifiedAtMs: Date.now() }]
             }
           },
           remoteBridge: {
@@ -666,10 +667,15 @@ test('embedded settings shows auto-detected peer label and supports renaming via
             defaultMachineLabel: 'ReadyToWork',
             resolvedMachineLabel: 'ReadyToWork',
             peerResolvedLabels: { 'p-knight': currentPeerLabel || 'Knight' },
+            peerRoutes: { 'p-knight': {provider:'PrismDesk',url:'http://100.64.2.106:17374'} },
             tokenFingerprint: '9b7ec23a',
             candidates: [{ name: 'Tailscale', address: '100.103.198.16', trusted: true }]
           }
         };
+      }
+      if (req.action === 'toggleRemoteBridgePeer') {
+        toggles.push(req.params);
+        return {};
       }
       if (req.action === 'renameRemoteBridgePeer') {
         renames.push(req.params);
@@ -697,6 +703,14 @@ test('embedded settings shows auto-detected peer label and supports renaming via
   assert.match(overlayContent.innerHTML, /自动：ReadyToWork/);
   assert.match(overlayContent.innerHTML, />Knight<\/strong>/);
   assert.match(overlayContent.innerHTML, /data-pt-bridge-rename-peer="p-knight"/);
+  assert.match(overlayContent.innerHTML, /专网自动识别/);
+  assert.match(overlayContent.innerHTML, /PrismDesk · http:\/\/100\.64\.2\.106:17374/);
+  assert.match(overlayContent.innerHTML, /data-bridge-discover="p-knight" checked/);
+  const discover = createNode('INPUT');
+  discover.dataset.bridgeDiscover = 'p-knight';
+  overlayContent.dispatch('change', {target:discover, isTrusted:true});
+  await delay(20);
+  assert.deepEqual(toggles, [{peerId:'p-knight',autoDiscover:false}]);
 
   const findInTree = (node, predicate) => {
     if (!node) return null;

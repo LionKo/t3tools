@@ -695,7 +695,7 @@ test('auto-resolves local and peer labels via Tailscale / remote report while al
     hostnameFn: () => 'FallbackHost',
     tailscaleProbe: async () => ({
       selfName: 'ReadyToWork',
-      peersByIp: new Map([['100.71.86.74', 'Knight']])
+      peersByIp: new Map([['100.64.1.74', 'Knight']])
     }),
     httpRequest: (_url, _opts, cb) => {
       const listeners = new Map();
@@ -757,7 +757,7 @@ test('auto-resolves local and peer labels via Tailscale / remote report while al
     v: 1,
     environmentId: peerEnvId,
     label: '',
-    url: 'http://100.71.86.74:17374',
+    url: 'http://100.64.1.74:17374',
     token: peerToken
   });
   const parsed = await bridge.manage('parseRemoteBridgePairingCode', { code: emptyLabelPeerCode });
@@ -1064,4 +1064,91 @@ test('remote bridge reuses keep-alive connections, gzips large payloads, serves 
 
   // Keep-alive reused the TCP connection across /info + 3x /live polls (at most 2 connections: verify + peer live)
   assert.ok(serverConnCount <= 2, `Expected keep-alive socket reuse (<= 2 connections), got ${serverConnCount}`);
+});
+
+test('mesh auto discovery authenticates the target before switching, rejects replay and never forwards a bearer', async t => {
+  const { mergeDirectory, challenge, authenticate } = await import('../src/host/bridge-mesh.mjs');
+  const key = 'a'.repeat(64);
+  const req = { method: 'GET', url: '/api/remote/info', headers: challenge(key, 'A', 'B', '/api/remote/info', '').headers };
+  const seen = new Map();
+  assert.equal(authenticate(req, key, 'C', seen), null);
+  assert.ok(authenticate(req, key, 'B', seen));
+  assert.equal(authenticate(req, key, 'B', seen), null);
+  const root = directory(t);
+  const port = await freePort();
+  const make = (id, opts) => {
+    const paths = { environmentIdPath: join(root, id), remoteBridgeSecretsPath: join(root, id + '.private') };
+    writeFileSync(paths.environmentIdPath, id);
+    const settings = createSettingsStore(join(root, id + '.json'));
+    if (id === 'B') settings.update({remoteBridge:{server:{enabled:true,port}}});
+    const bridge = createRemoteBridge({ paths, settings, engine:{
+      getExactLocalThreadSnapshot: async id => fixture('B', 17, id), getLocalCommonShell: () => ({})
+    }, ...opts });
+    t.after(() => bridge.stop());
+    return bridge;
+  };
+  const ts = {BackendState:'Running',Peer:{one:{HostName:'Knight',TailscaleIPs:['100.64.1.74'],Online:true}}};
+  const prism = {tun_active:true,logged_in:true,backend_state:'Running',peers:[
+    {hostname:'prismdesk-knight',tailscale_ip:'100.64.2.104',online:true},
+    {hostname:'prismdesk-knight',tailscale_ip:'100.64.2.106',online:true}
+  ]};
+  assert.equal(mergeDirectory(null, {...prism,tun_active:false}).nodes.length, 0);
+  let directoryData = mergeDirectory(ts,null), tick = 0;
+  const b = make('B', {
+    hostnameFn: () => 'KNIGHT', tailscaleProbe: async () => ({selfName:'prismdesk-knight'}),
+    networkInterfaces: () => ({PrismDesk:[{address:'100.64.2.106'}],Tailscale:[{address:'100.64.1.74'}]}),
+    createHttpListener: (...args) => {
+      const s = http.createServer(...args), listen = s.listen.bind(s);
+      s.listen = (p,host,done) => listen(p,host.endsWith('.74') ? '127.0.0.2' : '127.0.0.1',done);
+      return s;
+    }
+  });
+  await b.configure();
+  assert.equal(b.getStatus().boundHosts.length,2);
+  const {code} = await b.manage('getRemoteBridgePairingCode');
+  assert.equal(protocol.decodePairingCode(code).autoHost,'knight');
+  const sent = [];
+  const impostor = http.createServer((req,res) => res.end(JSON.stringify({ok:true,data:{protocolVersion:1,environmentId:'B'}})));
+  await new Promise(resolve => impostor.listen(0,'127.0.0.1',resolve));
+  t.after(() => { impostor.closeAllConnections(); impostor.close(); });
+  const a = make('A', {
+    now: () => tick, tailscaleProbe: async () => directoryData,
+    httpRequest(url, opts, cb) {
+      sent.push({host:url.hostname,headers:opts.headers});
+      const copy = new URL(url);
+      const wrong = url.hostname.endsWith('.104') || !directoryData.nodes.some(n => n.ip === url.hostname);
+      if (wrong) copy.port = impostor.address().port;
+      copy.hostname = url.hostname.endsWith('.74') ? '127.0.0.2' : '127.0.0.1';
+      return http.request(copy,opts,cb);
+    }
+  });
+  await a.configure();
+  const peer = await a.manage('upsertRemoteBridgePeer',{code,verify:true});
+  assert.equal(peer.verifyStatus,'verified');
+  const live = () => a.fetchRemoteLive('B','thread:x');
+  assert.equal((await live()).context.tps,17);
+  assert.equal(a.getStatus().peerRoutes[peer.id].provider,'Tailscale');
+  tick += 1000;
+  assert.equal((await live()).remote.status,'connected');
+  assert.ok(sent.some(r => r.headers['If-None-Match']));
+  directoryData = mergeDirectory(null,prism);
+  tick += 1000;
+  // The old address now answers as a different device. No settings changes or restart.
+  assert.equal((await live()).context.tps,17);
+  assert.equal(a.getStatus().peerRoutes[peer.id].url,'http://100.64.2.106:' + port);
+  assert.ok(sent.some(r=>r.host.endsWith('.104')));
+  assert.ok(sent.every(r=>!r.headers.Authorization && r.headers['x-bridge-mac']));
+  directoryData = mergeDirectory(null,{...prism, peers:prism.peers.slice(0,1)});
+  await a.configure();
+  assert.equal((await live()).remote.status,'identityMismatch');
+  assert.equal(a.getStatus().peerRoutes[peer.id],undefined);
+  directoryData = mergeDirectory(ts,null);
+  tick += 5000;
+  assert.equal((await live()).remote.status,'connected');
+  await a.manage('toggleRemoteBridgePeer',{peerId:peer.id,autoDiscover:false});
+  assert.equal(a.getStatus().peerRoutes[peer.id], undefined);
+  assert.equal((await live()).remote.status,'connected');
+  await a.manage('toggleRemoteBridgePeer',{peerId:peer.id,autoDiscover:true});
+  assert.equal((await live()).remote.status,'connected');
+  assert.ok(sent.every(r=>!r.headers.Authorization && r.headers['x-bridge-mac']));
 });

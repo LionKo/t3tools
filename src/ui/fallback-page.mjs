@@ -2025,14 +2025,15 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           }
           return;
         }
-        if (e.target.dataset.bridgePeerToggle) {
-          const peerId = e.target.dataset.bridgePeerToggle;
+        if (e.target.dataset.bridgePeerToggle || e.target.dataset.bridgeDiscover) {
+          const discover = e.target.dataset.bridgeDiscover;
+          const peerId = discover || e.target.dataset.bridgePeerToggle;
           const enabled = Boolean(e.target.checked);
-          const res = await postApi('/api/remote-bridge/peers/toggle', { peerId, enabled }).catch(() => null);
+          const res = await postApi('/api/remote-bridge/peers/toggle', discover ? { peerId, autoDiscover: enabled } : { peerId, enabled }).catch(() => null);
           if (res?.ok) {
             await fetchStatus();
             forceRenderRemoteBridgeSlot();
-            showToast(enabled ? '已启用远端节点' : '已停用远端节点');
+            showToast(discover ? (enabled ? '已开启自动发现' : '已切换为固定地址') : enabled ? '已启用远端节点' : '已停用远端节点');
           } else {
             showToast(formatRemoteBridgeErrorMessage(res?.error || 'BRIDGE_ACTION_FAILED'));
             forceRenderRemoteBridgeSlot();
