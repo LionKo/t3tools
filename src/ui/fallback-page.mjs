@@ -493,6 +493,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
       try { sideCollapsed = localStorage.getItem('t3tools.sideCollapsed') === '1'; } catch {}
 
       let dashData = null;
+      let dashKey = '';
       let focusErrorsOnRender = false;
       let statusData = null;
       const remoteBridgeUi = { parsedPreview: null, previewError: '', allowLoopbackTunnel: false, peerTestStatus: {}, serverDirty: false };
@@ -1167,7 +1168,10 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         syncNavBadges();
 
         if (activeView === 'overview') {
-          viewOverviewEl.innerHTML = renderOverviewCoreHtml(dashData, state);
+          const html = renderOverviewCoreHtml(dashData, state);
+          if (viewOverviewEl._lastHtml === html) return;
+          viewOverviewEl._lastHtml = html;
+          viewOverviewEl.innerHTML = html;
           bindOverview(viewOverviewEl, dashData, state, {
             render: renderActiveView,
             applyAccount: applyAccountChoice,
@@ -1248,24 +1252,49 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         } catch {}
       }
 
-      async function fetchDash({ force = false, partialRequestsOnly = false } = {}) {
+      async function fetchDash({ force = false, partialRequestsOnly = false, opening = false } = {}) {
         const seq = ++dashReqSeq;
-        try {
-          if (force) await postApi('/api/sync', {});
-          const sp = new URLSearchParams();
-          const skip = new Set(['tab', 'heatmapMetric', 'quotaDriver', 'quotaSort', 'quotaView', 'hideEmail', 'detailId', 'ledgerScroll', 'ledgerFocus', 'speedSort', 'speedDir', 'modelSort', 'modelSortDir', '_chartW']);
-          for (const [k, v] of Object.entries(state)) {
-            if (!skip.has(k) && v !== '' && v !== null && v !== undefined) sp.set(k, String(v));
-          }
-          const r = await fetch(apiBase + '/api/dashboard?' + sp.toString());
+        const key = dashboardViewKey(state);
+        const sp = new URLSearchParams();
+        const skip = new Set(['tab', 'heatmapMetric', 'quotaDriver', 'quotaSort', 'quotaView', 'hideEmail', 'detailId', 'ledgerScroll', 'ledgerFocus', 'speedSort', 'speedDir', 'modelSort', 'modelSortDir', '_chartW']);
+        for (const [k, v] of Object.entries(state)) {
+          if (!skip.has(k) && v !== '' && v !== null && v !== undefined) sp.set(k, String(v));
+        }
+        const read = async path => {
+          const r = await fetch(apiBase + '/api/' + path + '?' + sp.toString());
           const j = await r.json();
-          if (seq !== dashReqSeq) return;
-          if (j.ok) {
-            dashData = j.data;
-            resolveLedgerStep(dashData,state);
-            renderActiveView({ partialRequestsOnly });
+          if (!j.ok) throw new Error(j.error || '读取失败');
+          return j.data;
+        };
+        let done = false;
+        if (opening && !reusableDashboard(dashData, dashKey, state)) {
+          read('dashboard-snapshot').then(data => {
+            if (!data?.requests || done || seq !== dashReqSeq || key !== dashboardViewKey(state)) return;
+            dashData = data;
+            dashKey = key;
+            renderActiveView();
+          }).catch(() => {});
+        }
+        if (opening) setRefreshBusy(true);
+        try {
+          if (force) {
+            const sync = await postApi('/api/sync', {});
+            if (!sync?.ok) throw new Error(sync?.error || '同步失败');
           }
-        } catch (err) { if (force && seq === dashReqSeq) showToast(err.message); }
+          const data = await read('dashboard');
+          if (seq !== dashReqSeq) return false;
+          dashData = data;
+          dashKey = key;
+          resolveLedgerStep(dashData,state);
+          renderActiveView({ partialRequestsOnly });
+          return true;
+        } catch (err) {
+          if (seq === dashReqSeq && (force || opening || !dashData)) showToast(err.message);
+          return false;
+        } finally {
+          done = true;
+          if (seq === dashReqSeq) setRefreshBusy(false);
+        }
       }
 
       if (hasWebViewBridge && typeof window.chrome.webview.addEventListener === 'function') {
@@ -1298,8 +1327,8 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
               }
             });
           } else if (msg.type === 'refresh') {
+            fetchDash({ opening: true });
             fetchStatus();
-            fetchDash();
           }
         });
         postHostMessage({ action: 'getHostState' });
@@ -1925,8 +1954,8 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           setRefreshBusy(true);
           showToast('正在刷新数据...');
           try {
-            await Promise.all([fetchStatus(), fetchDash({ force: true })]);
-            showToast('数据已更新');
+            const [, updated] = await Promise.all([fetchStatus(), fetchDash({ force: true })]);
+            if (updated) showToast('数据已更新');
           } finally {
             setRefreshBusy(false);
           }
@@ -2232,9 +2261,11 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
       });
 
       // Boot
+      const initialView = document.getElementById('view-' + activeView);
+      if (initialView && activeView !== 'settings') initialView.innerHTML = '<div class="pt-card" style="text-align:center;padding:36px;">正在加载数据...</div>';
       switchView(activeView, { resetScroll: false });
+      fetchDash({ opening: true });
       fetchStatus({ fresh: true });
-      fetchDash({ force: true });
       setInterval(() => {
         if (!document.hidden) {
           fetchStatus();

@@ -165,3 +165,28 @@ export function detectCacheAnomalies(requests = [], config = {}) {
     }
   };
 }
+
+// Replacing a source can change the warm baseline of later requests in other
+// sources. Replay complete affected sessions, including their compactions.
+export function updateCacheAnomalies(previous, rows, changed, config) {
+  const sessions = new Set(changed.map(r => r.nativeSessionId));
+  const affected = rows.filter(r => sessions.has(r.nativeSessionId));
+  const next = detectCacheAnomalies(affected, config);
+  const { anomalies, excludedCompactions, summary } = previous;
+  for (const group of [changed, affected]) {
+    for (const { id } of group) {
+      const old = anomalies.get(id);
+      if (old) summary[old.kind]--;
+      anomalies.delete(id);
+      excludedCompactions.delete(id);
+    }
+  }
+  for (const [id, hit] of next.anomalies) {
+    anomalies.set(id, hit);
+    summary[hit.kind]++;
+  }
+  for (const id of next.excludedCompactions) excludedCompactions.add(id);
+  summary.total = anomalies.size;
+  summary.excludedCompactions = excludedCompactions.size;
+  return previous;
+}

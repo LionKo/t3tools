@@ -110,7 +110,7 @@
       const res = await http(apiBase + '/api/requests.csv?' + new URLSearchParams(params));
       return { csv: '\uFEFF' + await res.text(), filename: 't3tools-requests.csv' };
     }
-    if (action === 'getDashboard') {
+    if (action === 'getDashboard' || action === 'getDashboardSnapshot') {
       const sp = new URLSearchParams();
       const skip = new Set(['force', 'tab', 'heatmapMetric', 'quotaDriver', 'quotaSort', 'quotaView', 'hideEmail', 'detailId', 'ledgerScroll', 'ledgerFocus', 'speedSort', 'speedDir', 'modelSort', 'modelSortDir', '_chartW']);
       for (const [k, v] of Object.entries(params || {})) {
@@ -119,7 +119,8 @@
       if (params.force) {
         await requestRpc('forceSync', {}, signal);
       }
-      const r = await http(`${apiBase}/api/dashboard?${sp.toString()}`);
+      const path = action === 'getDashboardSnapshot' ? 'dashboard-snapshot' : 'dashboard';
+      const r = await http(`${apiBase}/api/${path}?${sp.toString()}`);
       const j = await r.json();
       if (!j.ok) throw Object.assign(new Error(j.error || '请求失败'), { receivedReply: true });
       return j.data;
@@ -986,6 +987,7 @@
   }
 
   let lastDash = null;
+  let lastDashKey = '';
   let lastStatus = null;
   let dashLoading = false;
   let dashError = '';
@@ -2360,6 +2362,8 @@
     if (!dashboardOpen) {
       closeBridgePairingModal('');
       closeConfirmModal(false);
+      dashRequestSeq++;
+      dashLoading = false;
       destroyMount(overlayMount);
       overlayMount = null;
       return;
@@ -2401,6 +2405,7 @@
         badge.style.display=anomTotal>0?'':'none';
         badge.hidden=anomTotal<=0;
       }
+      overlayMount.rendered = null;
       wireLedger();
       return;
     }
@@ -2425,6 +2430,8 @@
       toastText: overlayToastText
     });
 
+    if (!resetScroll && overlayMount.rendered === bodyContent && dashState.tab !== 'settings') return;
+    overlayMount.rendered = bodyContent;
     overlayMount.contentEl._ledResize?.disconnect();
     overlayMount.contentEl._ovResize?.disconnect();
     overlayMount.contentEl.innerHTML = `
@@ -2456,25 +2463,51 @@
     if(lastDash && dashState.tab==='requests')wireLedger();
   }
 
-  async function refreshDashboard({ force = false, partialRequestsOnly = false } = {}) {
+  function openStatsPanel() {
+    dashboardOpen = true;
+    closeSessionStatsPopover();
+    if (!reusableDashboard(lastDash, lastDashKey, dashState)) lastDash = null;
+    dashError = '';
+    renderDashboardOverlay({ resetScroll: true });
+    refreshDashboard({ opening: true });
+    fetchOverlayStatus({ fresh: true });
+  }
+
+  async function refreshDashboard({ force = false, partialRequestsOnly = false, opening = false } = {}) {
     const seq = ++dashRequestSeq;
+    const key = dashboardViewKey(dashState);
+    const current = () => seq === dashRequestSeq && dashboardOpen && !disposed;
     dashLoading = true;
     dashError = '';
-    if (!lastDash) renderDashboardOverlay();
+    if (!lastDash && !opening) renderDashboardOverlay();
+    const busy = value => overlayMount?.contentEl.querySelector('.pt-head-refresh')?.classList?.toggle?.('busy', value);
+    busy(true);
+    if (opening && !lastDash) {
+      // Race the optional snapshot with the new calculation. A late snapshot
+      // must never overwrite a fresh response or another filter selection.
+      callRpc('getDashboardSnapshot', { ...dashState }).then(data => {
+        if (!data?.requests || !current() || !dashLoading || lastDash || key !== dashboardViewKey(dashState)) return;
+        lastDash = data;
+        lastDashKey = key;
+        if (dashState.tab !== 'settings') renderDashboardOverlay();
+      }).catch(() => {});
+    }
     try {
       const data = await callRpc('getDashboard', { ...dashState, force });
-      // Discard stale out-of-order responses (fixes P2 #20)
-      if (seq !== dashRequestSeq || !dashboardOpen) return;
+      if (!current()) return;
       lastDash = data;
+      lastDashKey = key;
       resolveLedgerStep(lastDash,dashState);
       dashLoading = false;
-      dashError = '';
-      renderDashboardOverlay({ partialRequestsOnly });
+      if (dashState.tab !== 'settings') renderDashboardOverlay({ partialRequestsOnly });
     } catch (err) {
-      if (seq !== dashRequestSeq || !dashboardOpen) return;
+      if (!current()) return;
       dashLoading = false;
       dashError = err?.message || '连接本地服务失败，请确认 T3Tools 正在运行';
-      renderDashboardOverlay();
+      if (!lastDash) renderDashboardOverlay();
+      else if (force || opening) showOverlayToast(dashError);
+    } finally {
+      if (current()) busy(false);
     }
   }
 
@@ -2514,11 +2547,7 @@
       showAllSteps = !showAllSteps;
       renderLiveWidgets();
     } else if (action === 'open-dashboard') {
-      dashboardOpen = true;
-      closeSessionStatsPopover();
-      renderDashboardOverlay({ resetScroll: true });
-      fetchOverlayStatus({ fresh: true });
-      refreshDashboard({ force: true });
+      openStatsPanel();
     } else if (action === 'open-app-update-settings') {
       dashboardOpen = true;
       closeSessionStatsPopover();
@@ -2541,13 +2570,8 @@
         overlayMount?.contentEl?.querySelector('#settings-remote-bridge-anchor')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
       }, 40);
     } else if (action === 'open-quotas') {
-      dashboardOpen = true;
-      closeSessionStatsPopover();
       dashState.tab = 'quotas';
-      dashboardOpen = true;
-      renderDashboardOverlay({ resetScroll: true });
-      fetchOverlayStatus({ fresh: true });
-      refreshDashboard({ force: true });
+      openStatsPanel();
     } else if (action === 'open-provider-settings') {
       navigateToProviderSettings();
     } else if (action === 'dismiss-runtime-update') {
@@ -3794,11 +3818,7 @@
       return closeGuardAllowUntilMs;
     },
     openDashboard() {
-      dashboardOpen = true;
-      closeSessionStatsPopover();
-      renderDashboardOverlay({ resetScroll: true });
-      fetchOverlayStatus({ fresh: true });
-      refreshDashboard({ force: true });
+      openStatsPanel();
     },
     diagnoseAnchors() {
       const report = {};

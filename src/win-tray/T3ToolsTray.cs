@@ -1962,9 +1962,9 @@ namespace T3ToolsTray
             _pollTimer.Tick += delegate { PollStatusAsync(); };
             _pollTimer.Start();
 
-            // Defer WebView2 low-memory trim until hidden for 3 minutes so tray clicks restore instantaneously
+            // Defer WebView2 low-memory trim until hidden for 15 minutes so tray clicks restore instantaneously
             _idleMemTimer = new System.Windows.Forms.Timer();
-            _idleMemTimer.Interval = 180000;
+            _idleMemTimer.Interval = 15 * 60 * 1000;
             _idleMemTimer.Tick += delegate
             {
                 _idleMemTimer.Stop();

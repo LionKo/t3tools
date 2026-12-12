@@ -105,6 +105,7 @@ export function createHttpServer({
   redactBridgeText = value => value,
   validatePublicSettings = () => {},
   engine,
+  dashboard,
   settings,
   handleRpc,
   getDaemonStatus,
@@ -216,10 +217,15 @@ export function createHttpServer({
         return;
       }
 
+      if (req.method === 'GET' && pathname === '/api/dashboard-snapshot') {
+        json(res, 200, { ok: true, data: dashboard?.snapshot(Object.fromEntries(reqUrl.searchParams)) ?? null });
+        return;
+      }
+
       if (req.method === 'GET' && pathname === '/api/dashboard') {
         const query = Object.fromEntries(reqUrl.searchParams.entries());
         // Never trigger forced rescans from GET requests (fixes P1 #5)
-        const data = engine.getDashboardData(query, { forceSync: false });
+        const data = dashboard ? await dashboard.get(query) : engine.getDashboardData(query, { forceSync: false });
         json(res, 200, { ok: true, data });
         return;
       }

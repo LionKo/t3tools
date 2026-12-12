@@ -79,8 +79,11 @@ test('Codex chooses the latest live context across rollouts of a session', t => 
 
 test('injected HTTP dashboard applies settings, authenticates forced refresh and stays disposed', async () => {
   const mounted = new Map(), events = [], timers = new Map();
+  let click;
   const element = () => ({
-    style:{setProperty(){}}, setAttribute(){}, addEventListener(){}, querySelector(){return null;},
+    style:{setProperty(){}}, setAttribute(){},
+    addEventListener(name, fn){if(name==='click' && fn.name==='onDashboardClick') click=fn;},
+    querySelector(){return null;},
     querySelectorAll(){return [];}, attachShadow(){return {append(){}};},
     appendChild(el){el.isConnected=true; mounted.set(el.id,el); el.parentElement=this;},
     remove(){this.isConnected=false;mounted.delete(this.id);}
@@ -109,6 +112,11 @@ test('injected HTTP dashboard applies settings, authenticates forced refresh and
   const [timer] = timers.keys(); timers.delete(timer); await timer();
   assert.deepEqual([...timers.values()],[7000]);
   context.__t3Tools.openDashboard();
+  await delay(0);
+  assert.ok(events.some(e=>e.url.includes('/api/dashboard-snapshot?')));
+  assert.ok(events.some(e=>e.url.includes('/api/dashboard?')));
+  assert.equal(events.some(e=>e.url.endsWith('/api/sync')), false);
+  await click({target:{closest:s=>s==='[data-pt-action]'?{getAttribute:()=> 'refresh'}:null}});
   await delay(0);
   const sync = events.find(e=>e.url.endsWith('/api/sync')).options;
   assert.equal(sync.headers['X-T3Tools-Token'],'fixture');

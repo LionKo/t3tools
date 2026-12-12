@@ -277,6 +277,65 @@ try {
  * Versioned schema ensures older indexed rows are cleanly rebuilt when parser
  * logic improves, and provides indexed lookups for fast live polling & analytics.
  */
+const SAFE_ROW_COLUMNS = `
+  id, dedupe_key, source_key, machine_id, machine_label, is_remote,
+  provider_driver, account_id, t3_thread_id, t3_thread_title,
+  native_session_id, model_id, model_raw, effort, role,
+  CASE WHEN timestamp_ms > ${MAX_SAFE_SQL_INT} OR timestamp_ms < ${MIN_SAFE_SQL_INT} THEN 0 ELSE timestamp_ms END AS safe_timestamp_ms,
+  CASE WHEN billing_ts_ms > ${MAX_SAFE_SQL_INT} OR billing_ts_ms < ${MIN_SAFE_SQL_INT} THEN 0 ELSE billing_ts_ms END AS safe_billing_ts_ms,
+  input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, thinking_tokens,
+  context_used_tokens, context_max_tokens, ttft_ms, streaming_ms, duration_ms,
+  tps, tps_kind, tps_estimated, cost_usd, saved_usd, status, outcome_known,
+  retries, retry_delay_ms, error_code, error_text, compaction_before
+`;
+
+function mapRow(row) {
+  if (!row) return null;
+  const totalIn = (row.input_tokens || 0) + (row.cache_read_tokens || 0) + (row.cache_write_tokens || 0);
+  return {
+    id: row.id,
+    dedupeKey: row.dedupe_key || null,
+    sourceKey: row.source_key,
+    machineId: row.machine_id || 'local',
+    machineLabel: row.machine_label || '',
+    isRemote: Boolean(row.is_remote),
+    providerDriver: row.provider_driver,
+    accountId: row.account_id,
+    t3ThreadId: row.t3_thread_id || null,
+    t3ThreadTitle: row.t3_thread_title || '',
+    nativeSessionId: row.native_session_id,
+    modelId: row.model_id,
+    modelRaw: row.model_raw,
+    effort: row.effort || '',
+    role: row.role || '',
+    timestampMs: row.safe_timestamp_ms ?? row.timestamp_ms ?? 0,
+    billingTsMs: row.safe_billing_ts_ms ?? row.billing_ts_ms ?? row.safe_timestamp_ms ?? row.timestamp_ms ?? 0,
+    inputTokens: row.input_tokens || 0,
+    cacheReadTokens: row.cache_read_tokens || 0,
+    cacheWriteTokens: row.cache_write_tokens || 0,
+    outputTokens: row.output_tokens || 0,
+    thinkingTokens: row.thinking_tokens || 0,
+    cacheHitPercent: totalIn > 0 ? Number(((row.cache_read_tokens / totalIn) * 100).toFixed(1)) : null,
+    contextUsedTokens: row.context_used_tokens ?? null,
+    contextMaxTokens: row.context_max_tokens ?? null,
+    ttftMs: row.ttft_ms ?? null,
+    streamingMs: row.streaming_ms ?? null,
+    durationMs: row.duration_ms ?? null,
+    tps: row.tps ?? null,
+    tpsKind: row.tps_kind || 'none',
+    tpsEstimated: Boolean(row.tps_estimated),
+    costUsd: row.cost_usd ?? null,
+    savedUsd: row.saved_usd ?? null,
+    status: row.status,
+    outcomeKnown: row.outcome_known !== 0,
+    retries: row.retries || 0,
+    retryDelayMs: row.retry_delay_ms ?? null,
+    errorCode: row.error_code || '',
+    errorText: row.error_text || '',
+    compactionBefore: Boolean(row.compaction_before)
+  };
+}
+
 export function createTelemetryStore(dbPath) {
   if (dbPath !== ':memory:') {
     mkdirSync(dirname(dbPath), { recursive: true });
@@ -450,6 +509,18 @@ function initializeStore(db, dbPath = '') {
   `);
 
   let revision = 1;
+  // Only exact source replacements are replayable. A gap (external writes,
+  // pruning, bulk import, relinking or a slow reader) forces a full read.
+  const changedSources = new Map();
+  function dashboardChangesSince(previous, current = getRevision()) {
+    if (previous < 1 || previous > current || current - previous > changedSources.size) return null;
+    const keys = new Set();
+    for (let rev = previous + 1; rev <= current; rev++) {
+      if (!changedSources.has(rev)) return null;
+      keys.add(changedSources.get(rev));
+    }
+    return [...keys];
+  }
   let localRevision = 1;
   let closed = false;
   let activeRemoteWorkerCount = 0;
@@ -632,17 +703,6 @@ function initializeStore(db, dbPath = '') {
 
   // Use distinct output aliases (safe_timestamp_ms / safe_billing_ts_ms) so SQLite ORDER BY timestamp_ms
   // always resolves to the indexed table column rather than the computed expression (zero TEMP B-TREE).
-  const SAFE_ROW_COLUMNS = `
-    id, dedupe_key, source_key, machine_id, machine_label, is_remote,
-    provider_driver, account_id, t3_thread_id, t3_thread_title,
-    native_session_id, model_id, model_raw, effort, role,
-    CASE WHEN timestamp_ms > ${MAX_SAFE_SQL_INT} OR timestamp_ms < ${MIN_SAFE_SQL_INT} THEN 0 ELSE timestamp_ms END AS safe_timestamp_ms,
-    CASE WHEN billing_ts_ms > ${MAX_SAFE_SQL_INT} OR billing_ts_ms < ${MIN_SAFE_SQL_INT} THEN 0 ELSE billing_ts_ms END AS safe_billing_ts_ms,
-    input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, thinking_tokens,
-    context_used_tokens, context_max_tokens, ttft_ms, streaming_ms, duration_ms,
-    tps, tps_kind, tps_estimated, cost_usd, saved_usd, status, outcome_known,
-    retries, retry_delay_ms, error_code, error_text, compaction_before
-  `;
   const allRequestsStmt = db.prepare(`SELECT ${SAFE_ROW_COLUMNS} FROM requests ORDER BY timestamp_ms DESC`);
   const localRequestsStmt = db.prepare(`SELECT ${SAFE_ROW_COLUMNS} FROM requests WHERE is_remote = 0 ORDER BY timestamp_ms ASC, id ASC`);
   const localMonthCountsStmt = db.prepare(`
@@ -862,6 +922,8 @@ function initializeStore(db, dbPath = '') {
       db.exec('COMMIT');
       txStarted = false;
       revision++;
+      changedSources.set(revision, sourceKey);
+      if (changedSources.size > 512) changedSources.delete(changedSources.keys().next().value);
       if (!isRemote) {
         lastLocalChangeSeq = committedLocalSeq;
         localRevision++;
@@ -1504,53 +1566,6 @@ function initializeStore(db, dbPath = '') {
     }
   }
 
-  function mapRow(row) {
-    if (!row) return null;
-    const totalIn = (row.input_tokens || 0) + (row.cache_read_tokens || 0) + (row.cache_write_tokens || 0);
-    return {
-      id: row.id,
-      dedupeKey: row.dedupe_key || null,
-      sourceKey: row.source_key,
-      machineId: row.machine_id || 'local',
-      machineLabel: row.machine_label || '',
-      isRemote: Boolean(row.is_remote),
-      providerDriver: row.provider_driver,
-      accountId: row.account_id,
-      t3ThreadId: row.t3_thread_id || null,
-      t3ThreadTitle: row.t3_thread_title || '',
-      nativeSessionId: row.native_session_id,
-      modelId: row.model_id,
-      modelRaw: row.model_raw,
-      effort: row.effort || '',
-      role: row.role || '',
-      timestampMs: row.safe_timestamp_ms ?? row.timestamp_ms ?? 0,
-      billingTsMs: row.safe_billing_ts_ms ?? row.billing_ts_ms ?? row.safe_timestamp_ms ?? row.timestamp_ms ?? 0,
-      inputTokens: row.input_tokens || 0,
-      cacheReadTokens: row.cache_read_tokens || 0,
-      cacheWriteTokens: row.cache_write_tokens || 0,
-      outputTokens: row.output_tokens || 0,
-      thinkingTokens: row.thinking_tokens || 0,
-      cacheHitPercent: totalIn > 0 ? Number(((row.cache_read_tokens / totalIn) * 100).toFixed(1)) : null,
-      contextUsedTokens: row.context_used_tokens ?? null,
-      contextMaxTokens: row.context_max_tokens ?? null,
-      ttftMs: row.ttft_ms ?? null,
-      streamingMs: row.streaming_ms ?? null,
-      durationMs: row.duration_ms ?? null,
-      tps: row.tps ?? null,
-      tpsKind: row.tps_kind || 'none',
-      tpsEstimated: Boolean(row.tps_estimated),
-      costUsd: row.cost_usd ?? null,
-      savedUsd: row.saved_usd ?? null,
-      status: row.status,
-      outcomeKnown: row.outcome_known !== 0,
-      retries: row.retries || 0,
-      retryDelayMs: row.retry_delay_ms ?? null,
-      errorCode: row.error_code || '',
-      errorText: row.error_text || '',
-      compactionBefore: Boolean(row.compaction_before)
-    };
-  }
-
   function listAllRequests() {
     return allRequestsStmt.all().map(mapRow);
   }
@@ -1824,7 +1839,7 @@ function initializeStore(db, dbPath = '') {
       }
       return false;
     },
-    getRevision,
+    getRevision, dashboardChangesSince,
     getLocalRevision,
     takeDirtyLocalMonths,
     takeDirtyLocalMonthsSnapshot,
@@ -1867,4 +1882,43 @@ function initializeStore(db, dbPath = '') {
     getAccountModelUsageInRange,
     close
   };
+}
+
+// Worker-only connection. Keep SQLite tie order for equal timestamps, including
+// after a delete/reinsert. The private sort key never enters the public payload.
+export function createDashboardReader(dbPath) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  db.exec('PRAGMA busy_timeout=1000');
+  const columns = 'SELECT rowid AS ordinal, ' + SAFE_ROW_COLUMNS + ' FROM requests';
+  const all = db.prepare(columns + ' ORDER BY timestamp_ms DESC, rowid ASC');
+  const source = db.prepare(columns + ' WHERE source_key=?');
+  const ordinal = Symbol('rowid');
+  function read(previous, keys, localLabel) {
+    const convert = raw => {
+      const r = mapRow(raw);
+      r[ordinal] = raw.ordinal;
+      r.machineId = r.isRemote ? r.machineId || 'remote' : 'local';
+      r.machineLabel ||= r.isRemote ? r.machineId : localLabel;
+      return r;
+    };
+    if (!previous || !keys) return { rows: all.all().map(convert), changed: null };
+    let added;
+    db.exec('BEGIN');
+    try {
+      added = keys.flatMap(key => source.all(key).map(convert));
+    } finally {
+      db.exec('ROLLBACK');
+    }
+    const replaced = new Set(keys);
+    const ids = new Set(added.map(r => r.id));
+    const changed = [...added];
+    const rows = previous.filter(r => {
+      if (!replaced.has(r.sourceKey) && !ids.has(r.id)) return true;
+      changed.push(r);
+      return false;
+    }).concat(added);
+    rows.sort((a,b) => b.timestampMs - a.timestampMs || a[ordinal] - b[ordinal]);
+    return { rows, changed };
+  }
+  return { read, close: () => db.close() };
 }

@@ -1,3 +1,4 @@
+import { createDashboardService } from './dashboard-service.mjs';
 import { createRemoteBridge } from './remote-bridge.mjs';
 import { isValidEnvironmentId } from './remote-bridge-protocol.mjs';
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
@@ -151,6 +152,15 @@ export async function startDaemon({
     enableRemoteUpdateCheck,
     deferFolderSync: true
   });
+  const dashboard = createDashboardService(ctx);
+  let refreshing;
+  function refreshSources() {
+    if (!refreshing) {
+      ctx.engine.syncAll({ force: true, includeFolderSync: false });
+      refreshing = ctx.folderSync.syncAsync({ force: true }).finally(() => { refreshing = null; });
+    }
+    return refreshing;
+  }
   const appUpdater = createAppUpdater({
     currentVersion: PLUGIN_VERSION,
     settings: ctx.settings,
@@ -840,12 +850,11 @@ export async function startDaemon({
       }
       case 'exportRequestsCsv':
         return ctx.engine.exportRequestsCsv(params || {});
+      case 'getDashboardSnapshot':
+        return dashboard.snapshot(params || {});
       case 'getDashboard':
-        if (params?.force) {
-          ctx.engine.syncAll({ force: true, includeFolderSync: false });
-          await ctx.folderSync.syncAsync({ force: true });
-        }
-        return ctx.engine.getDashboardData(params || {}, { forceSync: false });
+        if (params?.force) await refreshSources();
+        return dashboard.get(params || {}, { force: Boolean(params?.force) });
       case 'getSettings':
         return ctx.settings.get();
       case 'updateSettings': {
@@ -853,6 +862,7 @@ export async function startDaemon({
         const updated = ctx.settings.update(params || {});
         if (params?.remoteBridge) await remoteBridge.configure();
         if (params?.multiMachineSync) {
+          dashboard.invalidate();
           ctx.folderSync.invalidate?.();
           if (updated?.multiMachineSync?.enabled && String(updated?.multiMachineSync?.syncDir || '').trim()) {
             ctx.folderSync.syncAsync({ force: true }).catch(() => {});
@@ -894,14 +904,14 @@ export async function startDaemon({
       case 'resetAntigravityRules':
         return antigravityRules.resetToPreset({ force: Boolean(params?.force) });
       case 'forceSync':
-        ctx.engine.syncAll({ force: true, includeFolderSync: false });
-        await ctx.folderSync.syncAsync({ force: true });
+        await refreshSources();
         return { syncedAtMs: Date.now(), multiMachineSync: ctx.folderSync.getStatus() };
       case 'triggerMultiMachineSync':
         ctx.engine.syncAll({ force: true, includeFolderSync: false });
         return ctx.folderSync.syncAsync({ force: true });
       case 'clearRemoteSyncData':
-        return ctx.folderSync.clearRemoteDataAsync();
+        try { return await ctx.folderSync.clearRemoteDataAsync(); }
+        finally { dashboard.invalidate(); }
       case 'checkRuntimeUpdates':
         return ctx.engine.checkRuntimeUpdates();
       case 'checkAppUpdate':
@@ -929,6 +939,7 @@ export async function startDaemon({
     validatePublicSettings: remoteBridge.validatePublicSettings,
     handleRpc,
     engine: ctx.engine,
+    dashboard,
     settings: ctx.settings,
     getDaemonStatus,
     getAppUpdate: () => appUpdater.getStatus(),
@@ -944,6 +955,7 @@ export async function startDaemon({
         try { patchT3ShortcutsDebugArg(ctx.paths); } catch {}
       }
       if (patch?.multiMachineSync) {
+        dashboard.invalidate();
         ctx.folderSync.invalidate?.();
         if (updated?.multiMachineSync?.enabled && String(updated?.multiMachineSync?.syncDir || '').trim()) {
           ctx.folderSync.syncAsync({ force: true }).catch(() => {});
@@ -1078,6 +1090,7 @@ export async function startDaemon({
     } catch {}
   }
   if (!stopped) {
+    dashboard.start();
     folderSyncTimer = setInterval(() => {
       if (stopped) return;
       antigravityRules.syncNewInstancesIfEnabled();
@@ -1136,6 +1149,7 @@ export async function startDaemon({
     try { await privacyGuard.stopAndDrain(3000); } catch (err) { console.error('[daemon] privacyGuard drain failed', err); }
     try { await cdpHost?.stop(); } catch (err) { console.error('[daemon] CDP shutdown failed', err); }
     await remoteBridge.stop();
+    dashboard.close();
     try { await httpServer.close(); } catch (err) { console.error('[daemon] HTTP shutdown failed', err); }
     try { await ctx.folderSync.whenIdle?.(1500); } catch (err) { console.error('[daemon] folderSync shutdown failed', err); }
     try { ctx.close(); } catch (err) { console.error('[daemon] store shutdown failed', err); }

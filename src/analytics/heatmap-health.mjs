@@ -11,7 +11,7 @@ export function formatLocalDay(ms) {
 /**
  * Build a 53-week daily contribution heatmap ending today.
  */
-export function build53WeekHeatmap(requests = [], now = Date.now()) {
+export function build53WeekHeatmap(requests = [], now = Date.now(), previous = null, changed = null) {
   const endDate = new Date(now);
   endDate.setHours(0, 0, 0, 0);
   const startDate = new Date(endDate);
@@ -21,10 +21,17 @@ export function build53WeekHeatmap(requests = [], now = Date.now()) {
   const endMs = nextDay.setDate(nextDay.getDate() + 1);
 
   const byDay = new Map();
+  const dirty = previous && changed ? new Set(changed.map(r => formatLocalDay(r.timestampMs))) : null;
+  if (dirty) {
+    for (const day of previous.days) {
+      if (!dirty.has(day.date)) byDay.set(day.date, { ...day });
+    }
+  }
   for (const r of requests) {
     const ts = r.timestampMs;
     if (!Number.isFinite(ts) || ts < startMs || ts >= endMs) continue;
     const key = formatLocalDay(ts);
+    if (dirty && !dirty.has(key)) continue;
     let bucket = byDay.get(key);
     if (!bucket) {
       bucket = { date: key, requests: 0, tokens: 0, costUsd: 0, errors: 0 };

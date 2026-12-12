@@ -3,7 +3,7 @@ import { buildErrorInsights, isErrorResolved } from './error-insights.mjs';
 import { buildRequestLedger } from './request-ledger.mjs';
 import { resolveDateRange } from './weekly-window.mjs';
 import { attachQuotaForecasts, summarizePoolUsageForWindow } from './quota-forecast.mjs';
-import { detectCacheAnomalies } from './cache-anomalies.mjs';
+import { detectCacheAnomalies, updateCacheAnomalies } from './cache-anomalies.mjs';
 import { build53WeekHeatmap, formatLocalDay, summarizeAnalytics } from './heatmap-health.mjs';
 import { computeTurnCacheHit, isUsageStale, summarizeSessionStats, summarizeThreadUsageMetrics } from './usage-metrics.mjs';
 
@@ -444,12 +444,15 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
     if (cachedRev === rev && cachedAnomalyKey === aKey && cachedAnomalyResult) {
       return { allRequests: cachedAllRequests, anomalyResult: cachedAnomalyResult, facets: cachedFacets };
     }
-    cachedAllRequests = store.listAllRequests().map(r => (
+    const delta = store.readHistory?.(cachedAnomalyKey === aKey ? cachedAllRequests : null, localLabel);
+    cachedAllRequests = delta?.rows ?? store.listAllRequests().map(r => (
       r.isRemote
         ? { ...r, machineId: r.machineId || 'remote', machineLabel: r.machineLabel || r.machineId || '远端电脑' }
         : { ...r, machineId: 'local', machineLabel: r.machineLabel || localLabel }
     ));
-    cachedAnomalyResult = detectCacheAnomalies(cachedAllRequests, anomalyConfig);
+    cachedAnomalyResult = delta?.changed && cachedAnomalyResult
+      ? updateCacheAnomalies(cachedAnomalyResult, cachedAllRequests, delta.changed, anomalyConfig)
+      : detectCacheAnomalies(cachedAllRequests, anomalyConfig);
 
     const accountsSet = new Set();
     const modelsSet = new Set();
@@ -498,7 +501,12 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
     };
     cachedRev = rev;
     cachedAnomalyKey = aKey;
-    heatmapCache.clear();
+    if (!delta?.changed) heatmapCache.clear();
+    else for (const [key, entry] of heatmapCache) {
+      // Do not retain discarded requests across multiple revisions.
+      if (entry.changed) heatmapCache.delete(key);
+      else entry.changed = delta.changed;
+    }
     summaryCache.clear();
     return { allRequests: cachedAllRequests, anomalyResult: cachedAnomalyResult, facets: cachedFacets };
   }
@@ -725,15 +733,48 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
     return {...getLocalCommonShell({now, execution: exact.thread, quotas: exact.quotas}), ...exact};
   }
 
+  function dashboardFailures(query, now) {
+    const machineFilter = query.machine || 'all';
+    const failedRuns = (machineFilter === 'all' || machineFilter === 'local')
+      ? monitor.snapshot().recentAlerts
+          .filter(a => a.errorCode === 'failed')
+          .map(a => ({ ...a, resolveId: getFailedRunResolveId(a) }))
+      : [];
+    // A failed run may never have produced a provider request, including before daemon startup.
+    if ((machineFilter === 'all' || machineFilter === 'local') && query.errorSession && !failedRuns.some(a => a.t3ThreadId === query.errorSession)) {
+      const thread = t3State.readThreadExecution?.(query.errorSession, now, { allowFallback: false });
+      if (thread?.run?.status === 'failed') {
+        const createdAtMs = thread.run.completedAtMs || thread.run.startedAtMs;
+        failedRuns.push({
+          modelId: thread.selectedModel, accountId: thread.accountId, t3ThreadId: thread.threadId,
+          t3ThreadTitle: thread.title, createdAtMs,
+          resolveId: `failedRun:${thread.threadId}:${createdAtMs || 0}`
+        });
+      }
+    }
+    return failedRuns;
+  }
+
+  // Only transfer the live state unavailable to the read-only analytics worker.
+  function dashboardInputs(query, now) {
+    const cfg = settings.get();
+    return {
+      cfg: { anomalyConfig: cfg.anomalyConfig, defaultRangePreset: cfg.defaultRangePreset },
+      localLabel: folderSync?.getLocalMachineLabel?.() || '本机',
+      quotas: enrichQuotasWithForecasts(quotaAdapter.readAllQuotas(now), now),
+      ackTsMs, resolvedState: getResolvedState(), failedRuns: dashboardFailures(query, now)
+    };
+  }
+
   /**
    * Full dashboard & request explorer data powering Features 3, 4, 5.
    * Anomaly detection runs over full chronological history for accurate baselines,
    * while badge counts (`anomalySummary`) are scoped to the currently selected filter! (fixes P3)
    */
-  function getDashboardData(query = {}, { now = Date.now(), forceSync = false, csvOnly = false } = {}) {
-    syncAll({ force: forceSync });
-    const cfg = settings.get();
-    const quotas = enrichQuotasWithForecasts(quotaAdapter.readAllQuotas(now), now);
+  function getDashboardData(query = {}, { now = Date.now(), forceSync = false, csvOnly = false, inputs = null } = {}) {
+    if (!inputs) syncAll({ force: forceSync });
+    const cfg = inputs?.cfg ?? settings.get();
+    const quotas = inputs?.quotas ?? enrichQuotasWithForecasts(quotaAdapter.readAllQuotas(now), now);
     const { allRequests, anomalyResult, facets } = getCachedHistory(cfg.anomalyConfig);
 
     const preset = query.preset || cfg.defaultRangePreset || 'weeklyQuota';
@@ -793,11 +834,12 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
     }
 
     const dayKey = formatLocalDay(now);
-    const hmKey = `${store.getRevision()}::${accountFilter}::${machineFilter}::${dayKey}`;
-    let heatmap = heatmapCache.get(hmKey);
-    if (!heatmap) {
-      heatmap = build53WeekHeatmap(accountScoped, now);
-      heatmapCache.set(hmKey, heatmap);
+    const hmKey = JSON.stringify([accountFilter, machineFilter, dayKey]);
+    const savedHeatmap = heatmapCache.get(hmKey);
+    let heatmap = savedHeatmap?.value;
+    if (!heatmap || savedHeatmap.changed) {
+      heatmap = build53WeekHeatmap(accountScoped, now, heatmap, savedHeatmap?.changed);
+      heatmapCache.set(hmKey, { value: heatmap });
       if (heatmapCache.size > 16) heatmapCache.delete(heatmapCache.keys().next().value);
     }
 
@@ -822,26 +864,11 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
       if (r.status === 'error' && !isCanceledRequest(r)) bucket.errors++;
     }
 
-    const resolvedState = getResolvedState();
-    const errorInsights = buildErrorInsights(accountScoped, range, query, summary.models, ackTsMs, now, resolvedState);
+    const resolvedState = inputs?.resolvedState ?? getResolvedState();
+    const ack = inputs?.ackTsMs ?? ackTsMs;
+    const errorInsights = buildErrorInsights(accountScoped, range, query, summary.models, ack, now, resolvedState);
     const effectiveDay = errorInsights.summary.scopeDay;
-    const failedRuns = (machineFilter === 'all' || machineFilter === 'local')
-      ? monitor.snapshot().recentAlerts
-          .filter(a => a.errorCode === 'failed')
-          .map(a => ({ ...a, resolveId: getFailedRunResolveId(a) }))
-      : [];
-    // A failed run may never have produced a provider request, including before daemon startup.
-    if ((machineFilter === 'all' || machineFilter === 'local') && query.errorSession && !failedRuns.some(a => a.t3ThreadId === query.errorSession)) {
-      const thread = t3State.readThreadExecution?.(query.errorSession, now, { allowFallback: false });
-      if (thread?.run?.status === 'failed') {
-        const createdAtMs = thread.run.completedAtMs || thread.run.startedAtMs;
-        failedRuns.push({
-          modelId: thread.selectedModel, accountId: thread.accountId, t3ThreadId: thread.threadId,
-          t3ThreadTitle: thread.title, createdAtMs,
-          resolveId: `failedRun:${thread.threadId}:${createdAtMs || 0}`
-        });
-      }
-    }
+    const failedRuns = inputs?.failedRuns ?? dashboardFailures(query, now);
     errorInsights.failedRuns = failedRuns
       .filter(a =>
         (effectiveDay ? effectiveDay === formatLocalDay(a.createdAtMs) : range.match({ timestampMs:a.createdAtMs, accountId:a.accountId, modelId:a.modelId })) &&
@@ -851,7 +878,7 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
         (!query.errorCode || query.errorCode === 'all' || query.errorCode === 'failed'))
       .map(a => ({
         ...a,
-        resolved: isErrorResolved({ id: a.resolveId, timestampMs: a.createdAtMs, t3ThreadId: a.t3ThreadId }, ackTsMs, resolvedState)
+        resolved: isErrorResolved({ id: a.resolveId, timestampMs: a.createdAtMs, t3ThreadId: a.t3ThreadId }, ack, resolvedState)
       }));
     const unresolvedFailedRuns = errorInsights.failedRuns.filter(a => !a.resolved).length;
     errorInsights.summary.unresolvedFailedRuns = unresolvedFailedRuns;
@@ -906,6 +933,6 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
     getExactLocalThreadSnapshot,
     getLocalCommonShell,
     exportRequestsCsv: (query, options) => getDashboardData(query, { ...options, csvOnly: true }),
-    getDashboardData
+    dashboardInputs, getDashboardData
   };
 }

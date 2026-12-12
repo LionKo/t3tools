@@ -42,7 +42,19 @@ function sample(r) {
   return s;
 }
 function add(a,b) {
-  for (const k of counters) a[k] += b[k];
+  // Hot loop: up to 17 accumulations per row. Named fields avoid a
+  // dynamic property lookup for every metric on every dimension.
+  a.calls += b.calls; a.knownOutcomeCount += b.knownOutcomeCount;
+  a.successCount += b.successCount; a.errors += b.errors; a.retried += b.retried;
+  a.recordedOnly += b.recordedOnly; a.anomalies += b.anomalies;
+  a.excludedCompactions += b.excludedCompactions;
+  a.inputTokens += b.inputTokens; a.outputTokens += b.outputTokens;
+  a.cacheReadTokens += b.cacheReadTokens; a.cacheWriteTokens += b.cacheWriteTokens;
+  a.thinkingTokens += b.thinkingTokens; a.totalTokens += b.totalTokens;
+  a.savedUsd += b.savedUsd; a.pricedCount += b.pricedCount; a.unpricedCount += b.unpricedCount;
+  a.decodeOut += b.decodeOut; a.decodeMs += b.decodeMs; a.decodeN += b.decodeN;
+  a.floorOut += b.floorOut; a.floorMs += b.floorMs; a.floorN += b.floorN;
+  a.ttftSumMs += b.ttftSumMs; a.ttftCount += b.ttftCount;
   a.costUsd += b.costUsd;
 }
 function finish(a) {
@@ -82,7 +94,7 @@ export function buildRequestLedger(rows, range, q, diagnosis, csvOnly = false, s
     const machine = machineFilter === 'all' ? true : machineFilter === 'local' ? !row.isRemote : (row.machineId || 'local') === machineFilter;
     const group = sourceGroup(row.sourceKey), source = matches('sourceGroup',group);
     const day = !q.day || q.day === formatLocalDay(row.timestampMs);
-    const inRange = range.match(row), inSiblingRange = siblingRange.match(row);
+    const inRange = range.match(row), inSiblingRange = siblingRange === range ? inRange : siblingRange.match(row);
     if (!inRange && !inSiblingRange) continue;
     const r = { ...row, sourceGroup: group, cacheAnomaly: diagnosis.anomalies.get(row.id) || null, excludedCompaction: diagnosis.excludedCompactions.has(row.id) };
     const selected = inRange && account && model && driver && machine;
@@ -125,7 +137,7 @@ export function buildRequestLedger(rows, range, q, diagnosis, csvOnly = false, s
       const name = (dim === 'account' ? r.accountId : dim === 'driver' ? r.providerDriver : dim === 'machine' ? (r.machineLabel || (r.isRemote ? r.machineId : '本机')) : r.modelId) || '未知';
       const sub = dim === 'modelAt' ? r.accountId : '';
       const id = dim === 'modelAt' ? JSON.stringify([name,sub]) : dim === 'machine' ? (r.machineId || 'local') : name;
-      for (const map of [chartBy[dim],day && by[dim],point?.by[dim]]) {
+      for (const map of [chartBy[dim],q.day && day && by[dim],point?.by[dim]]) {
         if (!map) continue;
         if (!map.has(id)) map.set(id,{...empty(),id,name,sub,driver:r.providerDriver});
         add(map.get(id),s);
@@ -153,7 +165,7 @@ export function buildRequestLedger(rows, range, q, diagnosis, csvOnly = false, s
   const modelsByTokens = chartShares.model.map(({id, name, tokens}) => ({id, name, tokens}));
   return {filtered, anomalies, ledger:{totals:finish(totals),sources:{all,items:[...sources.values()]},bucket,day:q.day || '',modelsByTokens,
     series:[...points.values()].sort((a,b)=>a.timeMs-b.timeMs).map(p=>({...finish(p),by:lists(p.by)})),
-    by:lists(by),chartBy:chartShares,speeds:{speedMinTokens:50,items}}};
+    by:q.day ? lists(by) : chartShares,chartBy:chartShares,speeds:{speedMinTokens:50,items}}};
 }
 function exportCsv(rows) {
   const keys = 'id dedupeKey timestampMs billingTsMs providerDriver accountId sourceGroup sourceKey modelId modelRaw effort role t3ThreadId t3ThreadTitle nativeSessionId status outcomeKnown retries retryDelayMs errorCode errorText inputTokens outputTokens cacheReadTokens cacheWriteTokens thinkingTokens cacheHitPercent contextUsedTokens contextMaxTokens costUsd savedUsd durationMs ttftMs streamingMs tps tpsKind tpsEstimated compactionBefore excludedCompaction cacheAnomaly machineId machineLabel isRemote'.split(' ');

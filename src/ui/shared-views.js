@@ -8342,6 +8342,22 @@ function renderEmbeddedSettingsHtml(statusData = null, fallbackSettings = null, 
   });
 }
 
+// A previous result is safe to paint on reopen only for the same filters.
+function dashboardViewKey(state) {
+  return JSON.stringify(['preset','start','end','account','machine','model','driver',
+    'status','sourceGroup','errorCode','day','requestId','session','q','onlyAnomalies',
+    'page','pageSize','errorSession','errorModel','includeRetried','errorOnlyToday']
+    .map(k => String(state[k] ?? '')));
+}
+
+function reusableDashboard(data, key, state) {
+  if (!data || key !== dashboardViewKey(state)) return false;
+  const now = Date.now();
+  return now - data.updatedAtMs <= 1800000 &&
+    new Date(now).toDateString() === new Date(data.updatedAtMs).toDateString() &&
+    (!data.range?.resetsAtMs || data.range.resetsAtMs > now);
+}
+
 function renderDashboardHtml(data, uiState, {
   standalone = false,
   version = '0.1.0',
@@ -8394,7 +8410,7 @@ function renderDashboardHtml(data, uiState, {
       uiState?.settingsSection || 'general',
       openSettingsDetails
     );
-  } else if (!data && loading) {
+  } else if (!data && (loading || !error)) {
     activeBodyHtml = '<div class="pt-card" style="text-align:center;padding:36px;">正在加载数据...</div>';
   } else if (!data && error) {
     activeBodyHtml = `<div class="pt-card"><div class="pt-text-danger" style="font-weight:600;margin-bottom:6px;">暂未连接到本地服务</div><div class="pt-muted" style="margin-bottom:10px;">${esc(error)}</div><button type="button" class="pt-btn" data-pt-action="refresh">重试</button></div>`;
