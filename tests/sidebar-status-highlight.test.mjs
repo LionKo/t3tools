@@ -166,10 +166,11 @@ test('readSidebarThreadStatuses enforces priority, keeps needs-input even after 
     insertRun.run('run-sub1', 'thread:subagent:1', 1, 'running', '2026-12-15T10:00:00.000Z', null);
 
     const adapter = createT3StateAdapter({ stateDbPath: dbPath, environmentIdPath: envPath });
-    const first = adapter.readSidebarThreadStatuses();
+    const nowWithinHour = Date.parse('2026-12-15T10:30:00.000Z');
+    const first = adapter.readSidebarThreadStatuses(nowWithinHour);
 
     assert.equal(first.environmentId, envId);
-    assert.deepEqual(first.counts, { needsInput: 2, running: 1, unreadFailed: 1, unreadDone: 1 });
+    assert.deepEqual(first.counts, { needsInput: 2, running: 1, unreadFailed: 1, unreadDone: 1, recent: 1 });
     assert.equal(first.threads['thread-approval'].state, 'needs-input');
     assert.equal(first.threads['thread-approval'].pendingCount, 2);
     assert.equal(first.threads['thread-approval'].kind, 'approval');
@@ -179,17 +180,24 @@ test('readSidebarThreadStatuses enforces priority, keeps needs-input even after 
     assert.equal(first.threads['thread-running'].kind, 'running');
     assert.equal(first.threads['thread-failed'].state, 'unread-failed');
     assert.equal(first.threads['thread-done-unread'].state, 'unread-done');
-    assert.equal(first.threads['thread-done-read'], undefined);
+    assert.equal(first.threads['thread-done-read'].state, 'recent', 'read thread completed within 1h should be marked recent');
     assert.equal(first.threads['thread-settled'], undefined);
     assert.equal(first.threads['thread-archived'], undefined);
     assert.equal(first.threads['thread:subagent:1'], undefined);
 
+    // Once > 1 hour passes without DB writes, cache expires and thread-done-read reverts to plain
+    const nowAfterHour = Date.parse('2026-12-15T11:05:00.000Z');
+    const expired = adapter.readSidebarThreadStatuses(nowAfterHour);
+    assert.equal(expired.threads['thread-done-read'], undefined, 'recent state must expire after 1 hour even without DB writes');
+    assert.equal(expired.counts.recent, 0);
+
     // Resolve all pending requests on thread-approval -> transitions to running (its active run)
     db.prepare("UPDATE orchestration_v2_projection_runtime_requests SET status = 'resolved' WHERE thread_id = ?").run('thread-approval');
-    const second = adapter.readSidebarThreadStatuses();
+    const second = adapter.readSidebarThreadStatuses(nowWithinHour);
     assert.equal(second.threads['thread-approval'].state, 'running');
     assert.equal(second.counts.needsInput, 1);
     assert.equal(second.counts.running, 2);
+    assert.equal(second.counts.recent, 1);
 
     adapter.close();
     db.close();
@@ -217,11 +225,23 @@ test('highlightSidebarStatus setting defaults true, validates boolean, and rende
   const sandbox = {};
   runInNewContext(`${src}\nthis.renderSettingsViewHtml = renderSettingsViewHtml;`, sandbox);
   const html = sandbox.renderSettingsViewHtml(
-    { version: '0.1.23', settings: { highlightSidebarStatus: true } },
+    { version: '0.1.25', settings: { highlightSidebarStatus: true } },
     null,
     { embedded: true, section: 'general' }
   );
   assert.match(html, /data-pt-setting="highlightSidebarStatus"[^>]*checked/);
+  assert.match(html, /data-pt-sidebar-status-legend="1"/);
+  assert.equal(/data-pt-sidebar-status-legend="1"[^>]*hidden/.test(html), false);
+  for (const state of ['needs-input', 'running', 'unread-failed', 'unread-done', 'recent']) {
+    assert.match(html, new RegExp(`pt-sb-legend-item" data-state="${state}"`));
+  }
+
+  const hiddenHtml = sandbox.renderSettingsViewHtml(
+    { version: '0.1.25', settings: { highlightSidebarStatus: false } },
+    null,
+    { embedded: false, section: 'general' }
+  );
+  assert.match(hiddenHtml, /data-pt-sidebar-status-legend="1" hidden/);
 });
 
 function createMockEl(tagName = 'DIV', attrs = {}) {
@@ -326,12 +346,14 @@ test('injected client highlights 4 sidebar row states, keeps needs-input sticky 
   const rowFailed = createMockEl('DIV', { 'data-thread-item': `${localEnv}:t-failed` });
   const rowDone = createMockEl('DIV', { 'data-thread-item': `${localEnv}:t-done` });
   const rowRemoteSameId = createMockEl('DIV', { 'data-thread-item': `${remoteEnv}:t-done` });
+  const rowRecent = createMockEl('DIV', { 'data-thread-item': `${localEnv}:t-recent` });
   const rowIdle = createMockEl('DIV', { 'data-thread-item': `${localEnv}:t-idle` });
-  for (const r of [rowApproval, rowRunning, rowFailed, rowDone, rowRemoteSameId, rowIdle]) {
+  for (const r of [rowApproval, rowRunning, rowFailed, rowDone, rowRemoteSameId, rowRecent, rowIdle]) {
     sidebar.appendChild(r);
   }
 
   let windowFocused = true;
+  const recentTs = Date.now() - 10 * 60 * 1000;
   let liveSettings = {
     enabled: true,
     showComposerBar: false,
@@ -345,9 +367,10 @@ test('injected client highlights 4 sidebar row states, keeps needs-input sticky 
       't-approval': { state: 'needs-input', kind: 'approval', environmentId: localEnv, pendingCount: 1, sinceMs: 1000, completedAtMs: null },
       't-running': { state: 'running', kind: 'running', environmentId: localEnv, sinceMs: 1000, completedAtMs: null },
       't-failed': { state: 'unread-failed', kind: 'failed', environmentId: localEnv, sinceMs: null, completedAtMs: 2000 },
-      't-done': { state: 'unread-done', kind: 'completed', environmentId: localEnv, sinceMs: null, completedAtMs: 3000 }
+      't-done': { state: 'unread-done', kind: 'completed', environmentId: localEnv, sinceMs: null, completedAtMs: 3000 },
+      't-recent': { state: 'recent', kind: 'completed', environmentId: localEnv, sinceMs: null, completedAtMs: recentTs }
     },
-    counts: { needsInput: 1, running: 1, unreadFailed: 1, unreadDone: 1 }
+    counts: { needsInput: 1, running: 1, unreadFailed: 1, unreadDone: 1, recent: 1 }
   };
 
   const win = new EventTarget();
@@ -440,6 +463,7 @@ test('injected client highlights 4 sidebar row states, keeps needs-input sticky 
   assert.equal(rowFailed.getAttribute('data-t3tools-row-badge'), null);
   assert.equal(rowDone.getAttribute('data-t3tools-row-state'), 'unread-done');
   assert.equal(rowDone.getAttribute('data-t3tools-row-badge'), null);
+  assert.equal(rowRecent.getAttribute('data-t3tools-row-state'), 'recent');
   assert.equal(rowRemoteSameId.getAttribute('data-t3tools-row-state'), null, 'must not highlight remote env row');
   assert.equal(rowIdle.getAttribute('data-t3tools-row-state'), null);
 
@@ -489,13 +513,26 @@ test('injected client highlights 4 sidebar row states, keeps needs-input sticky 
   await delay(30);
   assert.equal(rowDone.getAttribute('data-t3tools-row-state'), null);
 
-  // A NEW run completing later (completedAtMs=4500 > 3000) lights up t-done again
-  sidebarStatuses.threads['t-done'].completedAtMs = 4500;
+  // A NEW run completing recently (< 1h) lights up t-done, and viewing it transitions smoothly to recent (not plain!)
+  const freshDoneTs = Date.now() - 60 * 1000;
+  sidebarStatuses.threads['t-done'].completedAtMs = freshDoneTs;
   win.dispatchEvent(new Event('focus'));
   await delay(30);
   assert.equal(rowDone.getAttribute('data-t3tools-row-state'), 'unread-done');
 
-  // 6. Visiting unread-failed clears it
+  locationObj.hash = `#/${localEnv}/t-done`;
+  locationObj.href = `t3code://app/#/${localEnv}/t-done`;
+  win.dispatchEvent(new Event('hashchange'));
+  await delay(30);
+  assert.equal(rowDone.getAttribute('data-t3tools-row-state'), 'recent', 'recently completed (<1h) unread-done should transition to recent after viewing');
+
+  // Expired recent (> 1h) clears automatically on client side
+  sidebarStatuses.threads['t-recent'].completedAtMs = Date.now() - 2 * 60 * 60 * 1000;
+  win.dispatchEvent(new Event('focus'));
+  await delay(30);
+  assert.equal(rowRecent.getAttribute('data-t3tools-row-state'), null, 'recent older than 1h must expire to plain');
+
+  // 6. Visiting old unread-failed clears it to plain
   locationObj.hash = `#/${localEnv}/t-failed`;
   locationObj.href = `t3code://app/#/${localEnv}/t-failed`;
   win.dispatchEvent(new Event('hashchange'));
@@ -531,15 +568,16 @@ test('remote bridge exposes /api/remote/sidebar-statuses with ETag 304 and injec
       threads: {
         'k-run': { state: 'running', kind: 'running', sinceMs: 1000, title: 'SECRET_SHOULD_BE_STRIPPED' },
         'k-approve': { state: 'needs-input', kind: 'approval', pendingCount: 2, sinceMs: 1200 },
+        'k-recent': { state: 'recent', kind: 'completed', completedAtMs: Date.now() - 120000 },
         'k-bad-state': { state: 'evil', kind: 'x' },
         '../bad-id': { state: 'running' }
       }
     },
     { environmentId: knightEnv }
   );
-  assert.deepEqual(Object.keys(sanitized.threads).sort(), ['k-approve', 'k-run']);
+  assert.deepEqual(Object.keys(sanitized.threads).sort(), ['k-approve', 'k-recent', 'k-run']);
   assert.equal(sanitized.threads['k-run'].title, undefined, 'must strip non-whitelisted fields');
-  assert.deepEqual(sanitized.counts, { needsInput: 1, running: 1, unreadFailed: 0, unreadDone: 0 });
+  assert.deepEqual(sanitized.counts, { needsInput: 1, running: 1, unreadFailed: 0, unreadDone: 0, recent: 1 });
   assert.throws(
     () => validateRemoteSidebarStatusesPayload(sanitized, { expectedEnvironmentId: localEnv }),
     /identityMismatch/

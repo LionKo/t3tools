@@ -118,6 +118,7 @@ export function createT3StateAdapter(paths) {
   let cachedIndex = null;
   let cachedSidebarStamp = '';
   let cachedSidebarStatuses = null;
+  let cachedSidebarNextExpiryMs = Infinity;
   let cachedEnvIdStamp = '';
   let cachedEnvId = '';
 
@@ -787,6 +788,8 @@ export function createT3StateAdapter(paths) {
     }
   }
 
+  const RECENT_THREAD_WINDOW_MS = 60 * 60 * 1000;
+
   /**
    * Summarize sidebar-relevant statuses across all active (non-deleted, non-archived) threads:
    * Priority:
@@ -794,19 +797,23 @@ export function createT3StateAdapter(paths) {
    *  2. running       — active/queued run (NEVER cleared by visiting)
    *  3. unread-failed — latest run failed and completed after lastVisitedAt (not settled)
    *  4. unread-done   — latest run completed after lastVisitedAt (not settled)
+   *  5. recent        — latest task activity within the last 1 hour (not settled)
    */
-  function readSidebarThreadStatuses() {
+  function readSidebarThreadStatuses(now = Date.now()) {
     const environmentId = readLocalEnvironmentId();
     const emptyResult = () => ({
       environmentId,
       threads: {},
-      counts: { needsInput: 0, running: 0, unreadFailed: 0, unreadDone: 0 }
+      counts: { needsInput: 0, running: 0, unreadFailed: 0, unreadDone: 0, recent: 0 }
     });
 
     const stamp = `${fileStamp(paths.stateDbPath)}|${environmentId}`;
-    if (cachedSidebarStatuses && cachedSidebarStamp === stamp) return cachedSidebarStatuses;
+    if (cachedSidebarStatuses && cachedSidebarStamp === stamp && now < cachedSidebarNextExpiryMs) {
+      return cachedSidebarStatuses;
+    }
 
     try {
+      let nextExpiryMs = Infinity;
       const result = withReadOnlyConn(conn => {
         const { db, tables } = conn;
         if (!tables.has('orchestration_v2_projection_threads')) {
@@ -899,7 +906,7 @@ export function createT3StateAdapter(paths) {
         `).all();
 
         const threads = Object.create(null);
-        const counts = { needsInput: 0, running: 0, unreadFailed: 0, unreadDone: 0 };
+        const counts = { needsInput: 0, running: 0, unreadFailed: 0, unreadDone: 0, recent: 0 };
 
         for (const row of threadRows) {
           const tid = String(row.thread_id || '').trim();
@@ -934,32 +941,51 @@ export function createT3StateAdapter(paths) {
           }
 
           const latestRun = latestRunByThread.get(tid);
-          if (!latestRun || (latestRun.status !== 'completed' && latestRun.status !== 'failed')) {
-            continue;
-          }
+          if (!latestRun) continue;
 
           const payload = parseJsonSafe(row.payload_json, {}) || {};
-          const completedAtMs = latestRun.completedAtMs || isoToMs(row.updated_at) || latestRun.requestedAtMs;
+          const settledAtMs = isoToMs(payload.settledAt);
+          const isCompletedOrFailed = latestRun.status === 'completed' || latestRun.status === 'failed';
+          const completedAtMs = latestRun.completedAtMs || (isCompletedOrFailed ? isoToMs(row.updated_at) : null) || latestRun.requestedAtMs;
           if (completedAtMs == null) continue;
 
-          const settledAtMs = isoToMs(payload.settledAt);
           const isSettled = payload.settledOverride === 'settled' && (settledAtMs == null || settledAtMs >= completedAtMs);
           if (isSettled) continue;
 
           const lastVisitedAtMs = isoToMs(payload.lastVisitedAt);
-          const isUnread = lastVisitedAtMs == null || completedAtMs > lastVisitedAtMs;
-          if (!isUnread) continue;
+          if (isCompletedOrFailed) {
+            const isUnread = lastVisitedAtMs == null || completedAtMs > lastVisitedAtMs;
+            if (isUnread) {
+              const state = latestRun.status === 'failed' ? 'unread-failed' : 'unread-done';
+              threads[tid] = {
+                state,
+                kind: latestRun.status,
+                environmentId: rowEnv,
+                sinceMs: null,
+                completedAtMs
+              };
+              if (state === 'unread-failed') counts.unreadFailed += 1;
+              else counts.unreadDone += 1;
+              continue;
+            }
+          }
 
-          const state = latestRun.status === 'failed' ? 'unread-failed' : 'unread-done';
-          threads[tid] = {
-            state,
-            kind: latestRun.status,
-            environmentId: rowEnv,
-            sinceMs: null,
-            completedAtMs
-          };
-          if (state === 'unread-failed') counts.unreadFailed += 1;
-          else counts.unreadDone += 1;
+          // Recent task within the last 1 hour (based on actual run activity time, not settle/metadata edits)
+          const recentActivityMs = latestRun.completedAtMs || latestRun.requestedAtMs;
+          if (recentActivityMs != null) {
+            const expiresAtMs = recentActivityMs + RECENT_THREAD_WINDOW_MS;
+            if (expiresAtMs > now) {
+              if (expiresAtMs < nextExpiryMs) nextExpiryMs = expiresAtMs;
+              threads[tid] = {
+                state: 'recent',
+                kind: latestRun.status || 'completed',
+                environmentId: rowEnv,
+                sinceMs: null,
+                completedAtMs: recentActivityMs
+              };
+              counts.recent += 1;
+            }
+          }
         }
 
         return { environmentId, threads, counts };
@@ -968,6 +994,7 @@ export function createT3StateAdapter(paths) {
       const resolved = result || emptyResult();
       cachedSidebarStatuses = resolved;
       cachedSidebarStamp = stamp;
+      cachedSidebarNextExpiryMs = nextExpiryMs;
       return resolved;
     } catch (err) {
       if (cachedSidebarStatuses && isSqliteBusyError(err) && getDbIdentity(paths.stateDbPath)) {

@@ -2231,7 +2231,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         if (settingEl) {
           const key = settingEl.getAttribute('data-pt-setting');
           const val = settingEl.type === 'checkbox' ? Boolean(settingEl.checked) : settingEl.value;
-          if (await saveSetting(key, { [key]: val }, { forceSettings: key === 'showOverviewCard' || key === 'autoAttachT3' })) showToast('设置已保存');
+          if (await saveSetting(key, { [key]: val }, { forceSettings: key === 'showOverviewCard' || key === 'highlightSidebarStatus' || key === 'autoAttachT3' })) showToast('设置已保存');
           return;
         }
         const hostSettingEl = e.target.closest?.('[data-pt-host-setting="launchOnStartup"]');

@@ -33,6 +33,8 @@ const GZIP_MIN_BYTES = 1024;
 const SERVER_KEEPALIVE_TIMEOUT_MS = 35000;
 const SERVER_HEADERS_TIMEOUT_MS = 8000;
 const SERVER_REQUEST_TIMEOUT_MS = 12000;
+const MAX_FALLBACK_PROBES = 24;
+const FALLBACK_PROBE_CONCURRENCY = 4;
 const TRANSIENT_SOCKET_CODES = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNABORTED']);
 const digest = (s) => createHash('sha256').update(s).digest();
 const fail = (status) => {
@@ -221,7 +223,8 @@ export function createRemoteBridge({
     peerAgents = new Map(),
     controllers = new Set(),
     retryTimers = new Set(),
-    observedPeerLabels = new Map();
+    observedPeerLabels = new Map(),
+    observedPeerHosts = new Map();
 
   function getPeerAgent(peerId, url, address, port) {
     const agentKey = `${peerId}|${url.protocol}|${address}|${port}`;
@@ -608,7 +611,7 @@ export function createRemoteBridge({
     for (const p of cfg.peers) {
       if (!p.enabled || !p.autoDiscover) continue;
       const retry = retryAt.get(p.id);
-      const changed = retry?.ips !== routesFor(p, tsDirectory).map(r => r.url).join(',');
+      const changed = retry?.ips !== routesFor(p, tsDirectory, routes.get(p.id)?.url, observedPeerHosts.get(p.id)).map(r => r.url).sort().join(',');
       if (!retry || changed || retry.time <= now()) {
         try { checkPeer(p, peerToken(p)).catch(() => {}); } catch { routes.delete(p.id); }
       }
@@ -649,14 +652,17 @@ export function createRemoteBridge({
     await configure();
   }
 
-  async function request(peer, token, path, { etag = '', withMeta = false } = {}) {
+  async function request(peer, token, path, { etag = '', withMeta = false, signal: outerSignal = null, ephemeral = false } = {}) {
     if (!validSecret(token) || stopped) fail('unauthorized');
+    if (outerSignal?.aborted) fail('offline');
     const blockedPorts = [getLocalPort(), ...(cfg.server.enabled ? [cfg.server.port] : [])];
     const origin = validateRemoteOrigin(peer.url, { ...peer, blockedPorts });
     const url = new URL(path, origin);
     const host = url.hostname.replace(/^\[|\]$/g, '');
     const c = new AbortController();
     controllers.add(c);
+    const onOuterAbort = () => c.abort();
+    outerSignal?.addEventListener('abort', onOuterAbort, { once: true });
     const timeout = schedule(() => c.abort(), peer.autoHost && !withMeta ? 3000 : REQUEST_TIMEOUT_MS);
     try {
       const work = async () => {
@@ -679,7 +685,7 @@ export function createRemoteBridge({
           'Accept-Encoding': 'gzip'
         };
         if (etag) headers['If-None-Match'] = etag;
-        const agent = peer?.id ? getPeerAgent(peer.id, url, address, port) : false;
+        const agent = !ephemeral && peer?.id ? getPeerAgent(peer.id, url, address, port) : false;
         return new Promise((resolve, reject) => {
           const req = httpRequest(
             url,
@@ -768,6 +774,7 @@ export function createRemoteBridge({
       ]);
     } finally {
       cancel(timeout);
+      outerSignal?.removeEventListener('abort', onOuterAbort);
       controllers.delete(c);
     }
   }
@@ -782,30 +789,68 @@ export function createRemoteBridge({
     const generation = epoch;
     const job = (async () => {
       const directory = await refreshTailscaleDirectory(force);
-      const options = routesFor(peer, directory, routes.get(peer.id)?.url);
+      const options = routesFor(peer, directory, routes.get(peer.id)?.url, observedPeerHosts.get(peer.id));
+      const claimedUrls = new Set();
+      for (const [otherId, activeRoute] of routes.entries()) {
+        if (otherId !== peer.id && activeRoute?.url) claimedUrls.add(activeRoute.url);
+      }
+      const primary = options.filter((r) => r.matched);
+      const fallback = options
+        .filter((r) => !r.matched && !claimedUrls.has(r.url))
+        .slice(0, MAX_FALLBACK_PROBES);
       let failure = 'offline';
-      for (const route of options) {
+      const accept = (route, info) => {
+        if (generation !== epoch) fail('reconfigured');
+        if (peer.id) {
+          if (routes.has(peer.id) && routes.get(peer.id).url !== route.url) destroyPeerAgents(peer.id);
+          routes.set(peer.id, { url: route.url, provider: route.provider });
+          if (route.name) observedPeerHosts.set(peer.id, route.name);
+          penalties.delete(peer.id);
+          retryAt.delete(peer.id);
+          if (info.machineLabel) observedPeerLabels.set(peer.id, cleanLabelCandidate(info.machineLabel));
+        }
+        return info;
+      };
+      for (const route of primary) {
         if (generation !== epoch) fail('reconfigured');
         try {
           const info = await verify({ ...peer, url: route.url }, token);
-          if (generation !== epoch) fail('reconfigured');
-          if (peer.id) {
-            if (routes.has(peer.id) && routes.get(peer.id).url !== route.url) destroyPeerAgents(peer.id);
-            routes.set(peer.id, route);
-            penalties.delete(peer.id);
-            retryAt.delete(peer.id);
-            if (info.machineLabel) observedPeerLabels.set(peer.id, cleanLabelCandidate(info.machineLabel));
-          }
-          return info;
+          return accept(route, info);
         } catch (error) {
-          if (permanent.has(error.message)) failure = error.message;
+          if (route.exact && permanent.has(error.message)) failure = error.message;
         }
+      }
+      if (fallback.length && generation === epoch && !stopped) {
+        const probeCtrl = new AbortController();
+        let winner = null;
+        let idx = 0;
+        const workerCount = Math.min(FALLBACK_PROBE_CONCURRENCY, fallback.length);
+        const workers = Array.from({ length: workerCount }, async () => {
+          while (!winner && !probeCtrl.signal.aborted && generation === epoch && !stopped) {
+            const route = fallback[idx++];
+            if (!route) break;
+            try {
+              const info = await verify({ ...peer, url: route.url }, token, {
+                signal: probeCtrl.signal,
+                ephemeral: true
+              });
+              if (!winner) {
+                winner = { route, info };
+                probeCtrl.abort();
+              }
+            } catch {
+              // Unrelated online mesh node; ignore and keep searching.
+            }
+          }
+        });
+        await Promise.all(workers);
+        if (winner) return accept(winner.route, winner.info);
       }
       if (generation === epoch && peer.id) {
         routes.delete(peer.id);
         destroyPeerAgents(peer.id);
         const attempt = Math.min((retryAt.get(peer.id)?.attempt ?? -1) + 1, 3);
-        retryAt.set(peer.id, { attempt, time: now() + delays[attempt], ips: options.map(r => r.url).join(',') });
+        retryAt.set(peer.id, { attempt, time: now() + delays[attempt], ips: options.map(r => r.url).sort().join(',') });
       }
       fail(failure);
     })();
@@ -1070,8 +1115,8 @@ export function createRemoteBridge({
       }
     };
   }
-  async function verify(peer, token) {
-    const info = await request(peer, token, '/api/remote/info');
+  async function verify(peer, token, opts) {
+    const info = await request(peer, token, '/api/remote/info', opts);
     if (info.protocolVersion !== 1) fail('incompatible');
     if (info.environmentId !== peer.environmentId) fail('identityMismatch');
     return info;
@@ -1114,6 +1159,9 @@ export function createRemoteBridge({
       await refreshTailscaleDirectory();
       const address = isIP(boundHost) === 6 ? '[' + boundHost + ']' : boundHost;
       const url = cfg.server.advertiseUrl || 'http://' + address + ':' + cfg.server.port;
+      const rawAutoHost = [tsDirectory.selfName, ...(tsDirectory.local?.[0]?.aliases || []), hostnameFn()]
+        .map(nodeName)
+        .find((candidate) => /^[a-z0-9_-]+$/.test(candidate)) || '';
       return {
         code: encodePairingCode({
           v: 1,
@@ -1121,8 +1169,7 @@ export function createRemoteBridge({
           environmentId: localEnvironmentId(true),
           label: effectiveLocalMachineLabel(),
           ...(['auto', 'tailscale', 'prismdesk'].includes(cfg.server.bindMode) && !cfg.server.advertiseUrl &&
-            /^[a-z0-9_-]+$/.test(nodeName(tsDirectory.selfName || hostnameFn()))
-            ? { autoHost: nodeName(tsDirectory.selfName || hostnameFn()) } : {}),
+            rawAutoHost ? { autoHost: rawAutoHost } : {}),
           token: serverToken()
         })
       };
@@ -1184,6 +1231,7 @@ export function createRemoteBridge({
       };
       const reportedLabel = cleanLabelCandidate(verifiedInfo?.machineLabel);
       if (reportedLabel) observedPeerLabels.set(next.id, reportedLabel);
+      if (old && old.autoHost !== next.autoHost) observedPeerHosts.delete(next.id);
       const peers = [...cfg.peers.filter((p) => p !== old), next];
       sanitizeBridgeConfig({ peers });
       validatePublicSettings({ peers });
@@ -1236,6 +1284,7 @@ export function createRemoteBridge({
       delete remaining[peer.id];
       persist({ ...data, peers: remaining });
       observedPeerLabels.delete(peer.id);
+      observedPeerHosts.delete(peer.id);
       try {
         await savePeers(cfg.peers.filter((p) => p !== peer));
       } catch (e) {

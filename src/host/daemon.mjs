@@ -715,7 +715,7 @@ export async function startDaemon({
     const base = localStatuses || {
       environmentId: '',
       threads: {},
-      counts: { needsInput: 0, running: 0, unreadFailed: 0, unreadDone: 0 }
+      counts: { needsInput: 0, running: 0, unreadFailed: 0, unreadDone: 0, recent: 0 }
     };
     const localEnv = String(base.environmentId || remoteBridge.localEnvironmentId() || '').trim();
     const byEnvironment = Object.create(null);
@@ -729,7 +729,8 @@ export async function startDaemon({
       needsInput: Number(base.counts?.needsInput || 0),
       running: Number(base.counts?.running || 0),
       unreadFailed: Number(base.counts?.unreadFailed || 0),
-      unreadDone: Number(base.counts?.unreadDone || 0)
+      unreadDone: Number(base.counts?.unreadDone || 0),
+      recent: Number(base.counts?.recent || 0)
     };
     for (const [envId, remote] of Object.entries(remoteByEnv || {})) {
       if (!envId || envId === localEnv || !remote?.threads) continue;
@@ -741,6 +742,7 @@ export async function startDaemon({
       counts.running += Number(remote.counts?.running || 0);
       counts.unreadFailed += Number(remote.counts?.unreadFailed || 0);
       counts.unreadDone += Number(remote.counts?.unreadDone || 0);
+      counts.recent += Number(remote.counts?.recent || 0);
     }
     return {
       environmentId: localEnv,

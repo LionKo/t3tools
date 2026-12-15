@@ -702,11 +702,11 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
       dbUnavailable: Boolean(execution?.dbUnavailable || (!execution && requestedThreadId && !allowFallback))};
   }
 
-  function getLocalSidebarThreadStatuses() {
-    return t3State.readSidebarThreadStatuses?.() || {
+  function getLocalSidebarThreadStatuses(now = Date.now()) {
+    return t3State.readSidebarThreadStatuses?.(now) || {
       environmentId: '',
       threads: {},
-      counts: { needsInput: 0, running: 0, unreadFailed: 0, unreadDone: 0 }
+      counts: { needsInput: 0, running: 0, unreadFailed: 0, unreadDone: 0, recent: 0 }
     };
   }
 
@@ -722,7 +722,7 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
     const todayUsage = getTodayUsageSummary(now);
     const sidebarUsage = getSidebarUsageSummary(now, { quotas, preset: cfg.sidebarUsageRange });
     const runtimeUpdates = getRuntimeUpdates(now);
-    const sidebarThreadStatuses = getLocalSidebarThreadStatuses();
+    const sidebarThreadStatuses = getLocalSidebarThreadStatuses(now);
     return {
       updatedAtMs: now,
       settings: cfg,

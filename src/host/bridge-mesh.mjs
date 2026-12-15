@@ -12,6 +12,21 @@ export function nodeName(value) {
   return String(value || '').trim().toLowerCase().split('.')[0].replace(/^prismdesk-/, '').slice(0, 63);
 }
 
+export function baseNodeName(value) {
+  return nodeName(value).replace(/^(?:prismdesk|[ps])-/, '');
+}
+
+function dnsLabel(value) {
+  return String(value || '').trim().replace(/\.+$/, '').split('.')[0].trim();
+}
+
+function preferredNodeName(hostname, dnsName) {
+  const host = String(hostname || '').trim();
+  const dns = dnsLabel(dnsName);
+  if (dns && (!host || host.toLowerCase() !== dns.toLowerCase())) return dns;
+  return host || dns;
+}
+
 function prismStatus() {
   return new Promise((resolve) => {
     if (process.platform !== 'win32') return resolve(null);
@@ -50,20 +65,28 @@ function tailscaleStatus() {
 
 export function mergeDirectory(ts, prism) {
   const peersByIp = new Map(), nodes = [], local = [];
-  function add(provider, self, name, ips, online) {
+  function add(provider, self, name, ips, online, extraNames = []) {
     const ip = ips?.find(ip => isMeshIp(ip) && isIP(ip) === 4) || ips?.find(isMeshIp);
-    if (!ip || !name) return;
-    peersByIp.set(ip, name);
-    if (self || online) (self ? local : nodes).push({ provider, name, ip });
+    const aliases = [...new Set([name, ...extraNames].map(v => String(v || '').trim()).filter(Boolean))];
+    const primary = aliases[0] || '';
+    if (!ip || !primary) return;
+    peersByIp.set(ip, primary);
+    if (self || online) (self ? local : nodes).push({ provider, name: primary, aliases, ip });
   }
   if (ts?.BackendState === 'Running') {
     for (const n of [ts.Self, ...Object.values(ts.Peer || {})]) {
-      if (n) add('Tailscale', n === ts.Self, n.HostName || n.DNSName?.split('.')[0], n.TailscaleIPs, n.Online);
+      if (!n) continue;
+      const dns = dnsLabel(n.DNSName);
+      const name = preferredNodeName(n.HostName, n.DNSName);
+      add('Tailscale', n === ts.Self, name, n.TailscaleIPs, n.Online, [n.HostName, dns]);
     }
   }
   if (prism?.tun_active && prism.logged_in && prism.backend_state === 'Running') {
     for (const n of [prism.self_node, ...(prism.peers || [])]) {
-      if (n) add('PrismDesk', n === prism.self_node, n.hostname, [n.tailscale_ip], n.online);
+      if (!n) continue;
+      const dns = dnsLabel(n.dns_name);
+      const name = preferredNodeName(n.hostname, n.dns_name);
+      add('PrismDesk', n === prism.self_node, name, [n.tailscale_ip], n.online, [n.hostname, dns]);
     }
   }
   return { selfName: local[0]?.name || '', peersByIp, nodes, local };
@@ -73,18 +96,30 @@ export async function discoverMesh() {
   return mergeDirectory(...await Promise.all([tailscaleStatus().catch(() => null), prismStatus().catch(() => null)]));
 }
 
-export function routesFor(peer, directory, previous) {
+export function routesFor(peer, directory, previous, extraHost = '') {
   const origin = new URL(peer.url);
-  const name = nodeName(peer.autoHost);
-  if (!name || origin.protocol !== 'http:' || !isMeshIp(origin.hostname.replace(/^\[|\]$/g, ''))) return [];
+  const targetNames = new Set([nodeName(peer.autoHost), nodeName(extraHost)].filter(Boolean));
+  if (!targetNames.size || origin.protocol !== 'http:' || !isMeshIp(origin.hostname.replace(/^\[|\]$/g, ''))) return [];
+  const targetBases = new Set([...targetNames].map(baseNodeName).filter(Boolean));
   const found = new Map();
   for (const n of directory.nodes || []) {
-    if (!isMeshIp(n.ip) || nodeName(n.name) !== name) continue;
+    if (!isMeshIp(n.ip)) continue;
     const host = isIP(n.ip) === 6 ? '[' + n.ip + ']' : n.ip;
     const url = 'http://' + host + (origin.port ? ':' + origin.port : '');
-    found.set(url, { url, provider: n.provider });
+    const names = [n.name, ...(Array.isArray(n.aliases) ? n.aliases : [])].map(nodeName).filter(Boolean);
+    const exact = names.some(name => targetNames.has(name));
+    const base = !exact && names.some(name => {
+      const b = baseNodeName(name);
+      return b && targetBases.has(b);
+    });
+    const matched = exact || base || url === previous;
+    const rank = url === previous ? 0 : exact ? 1 : base ? 2 : 3;
+    const prev = found.get(url);
+    if (!prev || rank < prev.rank) {
+      found.set(url, { url, provider: n.provider, name: n.name || '', exact, matched, rank });
+    }
   }
-  return [...found.values()].sort((a, b) => Number(b.url === previous) - Number(a.url === previous));
+  return [...found.values()].sort((a, b) => a.rank - b.rank);
 }
 
 // Each request is a fresh mutual challenge. Only the two MACs go over the wire.

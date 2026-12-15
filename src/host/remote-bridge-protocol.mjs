@@ -341,13 +341,13 @@ export function validateRemoteLivePayload(raw, { expectedEnvironmentId, expected
   }
 }
 
-const VALID_SIDEBAR_STATES = new Set(['needs-input', 'running', 'unread-failed', 'unread-done']);
+const VALID_SIDEBAR_STATES = new Set(['needs-input', 'running', 'unread-failed', 'unread-done', 'recent']);
 
 export function buildSanitizedRemoteSidebarStatusesPayload(raw, { environmentId }) {
   requireValid(isValidEnvironmentId(environmentId));
   const rawThreads = raw?.threads && typeof raw.threads === 'object' && !Array.isArray(raw.threads) ? raw.threads : {};
   const threads = Object.create(null);
-  const counts = { needsInput: 0, running: 0, unreadFailed: 0, unreadDone: 0 };
+  const counts = { needsInput: 0, running: 0, unreadFailed: 0, unreadDone: 0, recent: 0 };
   let added = 0;
   for (const [tid, entry] of Object.entries(rawThreads)) {
     if (added >= 256) break;
@@ -373,6 +373,7 @@ export function buildSanitizedRemoteSidebarStatusesPayload(raw, { environmentId 
     else if (state === 'running') counts.running += 1;
     else if (state === 'unread-failed') counts.unreadFailed += 1;
     else if (state === 'unread-done') counts.unreadDone += 1;
+    else if (state === 'recent') counts.recent += 1;
   }
   return {
     protocolVersion: 1,

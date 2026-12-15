@@ -1894,6 +1894,108 @@ const PT_SHARED_CSS = `
   margin-top: 2px;
   line-height: 1.45;
 }
+.pt-sb-legend {
+  padding: 10px 0 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--pt-border, rgba(255,255,255,0.08)) 70%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pt-sb-legend[hidden] { display: none !important; }
+.pt-sb-legend-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--pt-muted, #9ca3af);
+}
+.pt-sb-legend-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 8px;
+}
+@keyframes pt-sb-legend-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.86); }
+}
+.pt-sb-legend-item {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px 8px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--pt-sb-tone) 11%, transparent);
+  box-shadow: inset var(--pt-sb-bar, 3.5px) 0 0 var(--pt-sb-tone), inset 0 0 0 1px color-mix(in srgb, var(--pt-sb-tone) 34%, transparent);
+}
+.pt-sb-legend-item[data-state="needs-input"] { --pt-sb-tone: #f59e0b; --pt-sb-bar: 4px; }
+.pt-sb-legend-item[data-state="running"] { --pt-sb-tone: #38bdf8; --pt-sb-bar: 3.5px; }
+.pt-sb-legend-item[data-state="unread-failed"] { --pt-sb-tone: #f87171; --pt-sb-bar: 3.5px; }
+.pt-sb-legend-item[data-state="unread-done"] { --pt-sb-tone: #22c55e; --pt-sb-bar: 3.5px; }
+.pt-sb-legend-item[data-state="recent"] { --pt-sb-tone: #a78bfa; --pt-sb-bar: 2.5px; background: color-mix(in srgb, var(--pt-sb-tone) 8%, transparent); box-shadow: inset 2.5px 0 0 color-mix(in srgb, var(--pt-sb-tone) 85%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--pt-sb-tone) 24%, transparent); }
+.pt-sb-legend-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--pt-sb-tone);
+  background: color-mix(in srgb, var(--pt-sb-tone) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pt-sb-tone) 32%, transparent);
+  margin-top: 1px;
+}
+.pt-sb-legend-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pt-sb-legend-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pt-fg, #f3f4f6);
+  line-height: 1.3;
+}
+.pt-sb-legend-prio {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 999px;
+  color: var(--pt-sb-tone);
+  background: color-mix(in srgb, var(--pt-sb-tone) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pt-sb-tone) 30%, transparent);
+}
+.pt-sb-legend-pulse-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--pt-sb-tone);
+  display: inline-block;
+  animation: pt-sb-legend-pulse 2s ease-in-out infinite;
+}
+.pt-sb-legend-desc {
+  font-size: 11px;
+  color: var(--pt-muted, #9ca3af);
+  line-height: 1.4;
+}
+.pt-sb-legend-foot {
+  font-size: 10.5px;
+  color: var(--pt-muted, #9ca3af);
+  line-height: 1.45;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pt-sb-legend-pulse-dot { animation: none; }
+}
 .pt-switch {
   position: relative;
   width: 36px;
@@ -8244,6 +8346,7 @@ function renderSettingsViewHtml(statusData = null, fallbackSettings = null, {
     ? theme
     : (cfg.theme === 'light' ? 'light' : 'dark');
   const showOverviewCard = cfg.showOverviewCard !== false;
+  const highlightSidebarStatus = cfg.highlightSidebarStatus !== false;
   const alertEnabled = alertCfg.enabled !== false;
   const alertMode = alertCfg.mode || 'smart';
   const burstThreshold = Number.isFinite(Number(alertCfg.burstThreshold)) ? Number(alertCfg.burstThreshold) : 2;
@@ -8499,12 +8602,83 @@ function renderSettingsViewHtml(statusData = null, fallbackSettings = null, {
           <div class="setting-row">
             <div>
               <div class="setting-label">左侧栏会话状态高亮</div>
-              <div class="setting-desc">醒目标注待确认/审批、运行中、失败未看与已完成待查看会话（待确认处理前保持高亮）</div>
+              <div class="setting-desc">按优先级在左侧栏用左色条与淡色底板标注会话状态，不遮挡原生信息，选中态与跨机桥接均生效</div>
             </div>
             <label class="pt-switch">
-              <input type="checkbox" data-pt-setting="highlightSidebarStatus" ${cfg.highlightSidebarStatus !== false ? 'checked' : ''} />
+              <input type="checkbox" data-pt-setting="highlightSidebarStatus" ${highlightSidebarStatus ? 'checked' : ''} />
               <span class="pt-switch-track"></span>
             </label>
+          </div>
+          <div class="pt-sb-legend" data-pt-sidebar-status-legend="1"${highlightSidebarStatus ? '' : ' hidden'}>
+            <div class="pt-sb-legend-head">
+              <span>状态说明（优先级 P1 → P5，纯展示）</span>
+              <span>仅左侧色条 + 底板，无右侧遮挡标签</span>
+            </div>
+            <div class="pt-sb-legend-grid">
+              <div class="pt-sb-legend-item" data-state="needs-input">
+                <span class="pt-sb-legend-icon" aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>
+                </span>
+                <div class="pt-sb-legend-body">
+                  <div class="pt-sb-legend-title">
+                    <span class="pt-sb-legend-prio">P1</span>
+                    <span>等待确认 / 审批</span>
+                    <span class="pt-sb-legend-pulse-dot" title="呼吸脉冲"></span>
+                  </div>
+                  <div class="pt-sb-legend-desc">存在待审批或待输入请求；<strong>确认处理前始终保持高亮</strong>，点进查看不会消除</div>
+                </div>
+              </div>
+              <div class="pt-sb-legend-item" data-state="running">
+                <span class="pt-sb-legend-icon" aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                </span>
+                <div class="pt-sb-legend-body">
+                  <div class="pt-sb-legend-title">
+                    <span class="pt-sb-legend-prio">P2</span>
+                    <span>正在运行 / 排队中</span>
+                    <span class="pt-sb-legend-pulse-dot" title="呼吸脉冲"></span>
+                  </div>
+                  <div class="pt-sb-legend-desc">会话正在执行或排队；当前选中时同样保留高亮并略微加深底板</div>
+                </div>
+              </div>
+              <div class="pt-sb-legend-item" data-state="unread-failed">
+                <span class="pt-sb-legend-icon" aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>
+                </span>
+                <div class="pt-sb-legend-body">
+                  <div class="pt-sb-legend-title">
+                    <span class="pt-sb-legend-prio">P3</span>
+                    <span>运行失败未查看</span>
+                  </div>
+                  <div class="pt-sb-legend-desc">最新一轮运行失败且尚未查看；聚焦查看后若在 1 小时内转为「近 1 小时活跃」</div>
+                </div>
+              </div>
+              <div class="pt-sb-legend-item" data-state="unread-done">
+                <span class="pt-sb-legend-icon" aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg>
+                </span>
+                <div class="pt-sb-legend-body">
+                  <div class="pt-sb-legend-title">
+                    <span class="pt-sb-legend-prio">P4</span>
+                    <span>已完成待查看</span>
+                  </div>
+                  <div class="pt-sb-legend-desc">后台运行完成且尚未查看；聚焦查看后若在 1 小时内转为「近 1 小时活跃」</div>
+                </div>
+              </div>
+              <div class="pt-sb-legend-item" data-state="recent">
+                <span class="pt-sb-legend-icon" aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                </span>
+                <div class="pt-sb-legend-body">
+                  <div class="pt-sb-legend-title">
+                    <span class="pt-sb-legend-prio">P5</span>
+                    <span>近 1 小时活跃</span>
+                  </div>
+                  <div class="pt-sb-legend-desc">最近 1 小时内有运行的未归档会话，方便随时回头查看；满 1 小时自动恢复普通样式</div>
+                </div>
+              </div>
+            </div>
+            <div class="pt-sb-legend-foot">已归档或已 Settle 的会话不参与高亮；已通过「多机互联」配对且升级到 v0.1.24+ 的远端设备会自动同步左侧栏状态。</div>
           </div>
           <div class="setting-row">
             <div>

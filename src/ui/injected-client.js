@@ -1514,6 +1514,15 @@
     [data-t3tools-row-state="unread-done"]::before {
       box-shadow: inset 3.5px 0 0 #22c55e, inset 0 0 0 1px rgba(34, 197, 94, 0.36) !important;
     }
+    [data-t3tools-row-state="recent"] {
+      background-color: rgba(167, 139, 250, 0.08) !important;
+    }
+    [data-t3tools-row-state="recent"]:is([aria-current="page"], [data-active="true"], [data-selected="true"], :has([aria-current="page"], [data-active="true"], [data-selected="true"])) {
+      background-color: rgba(167, 139, 250, 0.15) !important;
+    }
+    [data-t3tools-row-state="recent"]::before {
+      box-shadow: inset 2.5px 0 0 rgba(167, 139, 250, 0.85), inset 0 0 0 1px rgba(167, 139, 250, 0.24) !important;
+    }
     :root:not(.dark) [data-t3tools-row-state="needs-input"] {
       background-color: rgba(245, 158, 11, 0.14) !important;
     }
@@ -1545,6 +1554,15 @@
     }
     :root:not(.dark) [data-t3tools-row-state="unread-done"]::before {
       box-shadow: inset 3.5px 0 0 #16a34a, inset 0 0 0 1px rgba(22, 163, 74, 0.34) !important;
+    }
+    :root:not(.dark) [data-t3tools-row-state="recent"] {
+      background-color: rgba(124, 58, 237, 0.065) !important;
+    }
+    :root:not(.dark) [data-t3tools-row-state="recent"]:is([aria-current="page"], [data-active="true"], [data-selected="true"], :has([aria-current="page"], [data-active="true"], [data-selected="true"])) {
+      background-color: rgba(124, 58, 237, 0.13) !important;
+    }
+    :root:not(.dark) [data-t3tools-row-state="recent"]::before {
+      box-shadow: inset 2.5px 0 0 rgba(124, 58, 237, 0.78), inset 0 0 0 1px rgba(124, 58, 237, 0.22) !important;
     }
     @media (prefers-reduced-motion: reduce) {
       [data-t3tools-row-state="needs-input"]::before,
@@ -1704,6 +1722,8 @@
     sidebarStatusStyleEl = null;
   }
 
+  const SIDEBAR_RECENT_WINDOW_MS = 60 * 60 * 1000;
+
   function resolveSidebarRowDisplay(parsed, statuses, currentTarget, focused) {
     const tid = parsed?.threadId;
     if (!tid) return null;
@@ -1718,6 +1738,7 @@
     if (entry.state === 'running') {
       return { state: 'running' };
     }
+    const nowMs = Date.now();
     if (entry.state === 'unread-failed' || entry.state === 'unread-done') {
       const completedAtMs = Number(entry.completedAtMs || 0);
       const isViewingThisThread = Boolean(
@@ -1725,15 +1746,26 @@
         currentTarget?.threadId === tid &&
         (!currentTarget.environmentId || !expectedEnv || currentTarget.environmentId === expectedEnv)
       );
+      const seenKey = sidebarSeenKey(expectedEnv, tid);
+      const alreadySeen = isViewingThisThread || (completedAtMs > 0 && (seenSidebarCompletedAt.get(seenKey) || 0) >= completedAtMs);
       if (isViewingThisThread) {
         recordSeenSidebarThread(expectedEnv, tid, completedAtMs);
-        return null;
       }
-      const seenKey = sidebarSeenKey(expectedEnv, tid);
-      if (completedAtMs > 0 && (seenSidebarCompletedAt.get(seenKey) || 0) >= completedAtMs) {
+      if (alreadySeen) {
+        // Recently completed tasks (< 1 hour) transition smoothly into 'recent' instead of plain style
+        if (completedAtMs > 0 && nowMs - completedAtMs <= SIDEBAR_RECENT_WINDOW_MS) {
+          return { state: 'recent' };
+        }
         return null;
       }
       return { state: entry.state };
+    }
+    if (entry.state === 'recent') {
+      const completedAtMs = Number(entry.completedAtMs || 0);
+      if (completedAtMs > 0 && nowMs - completedAtMs > SIDEBAR_RECENT_WINDOW_MS) {
+        return null;
+      }
+      return { state: 'recent' };
     }
     return null;
   }
@@ -3952,7 +3984,7 @@
           if (lastLive) lastLive.settings = updated;
           if (lastStatus) lastStatus.settings = updated;
           renderLiveWidgets();
-          if (key === 'showOverviewCard') renderDashboardOverlay();
+          if (key === 'showOverviewCard' || key === 'highlightSidebarStatus') renderDashboardOverlay();
           if (key === 'sidebarUsageRange') pollLive({ force: true });
         }
         showOverlayToast('设置已保存');

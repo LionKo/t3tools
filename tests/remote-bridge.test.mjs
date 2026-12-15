@@ -1152,3 +1152,151 @@ test('mesh auto discovery authenticates the target before switching, rejects rep
   assert.equal((await live()).remote.status,'connected');
   assert.ok(sent.every(r=>!r.headers.Authorization && r.headers['x-bridge-mac']));
 });
+
+test('mesh discovery handles renamed Tailscale/PrismDesk DNS names, p-/s- prefixes, and arbitrary renames safely', async (t) => {
+  const { mergeDirectory, routesFor, baseNodeName } = await import('../src/host/bridge-mesh.mjs');
+  assert.equal(baseNodeName('p-knight'), 'knight');
+  assert.equal(baseNodeName('s-macbook-pro'), 'macbook-pro');
+  assert.equal(baseNodeName('prismdesk-knight'), 'knight');
+
+  // Renamed Tailscale DNSName overrides stale OS HostName while keeping HostName as alias
+  const tsRenamed = {
+    BackendState: 'Running',
+    Self: { HostName: 'ReadyToWork', DNSName: 's-work.tail1b516f.ts.net.', TailscaleIPs: ['100.98.34.10'], Online: true },
+    Peer: {
+      one: { HostName: 'Knight', DNSName: 's-knight.tail1b516f.ts.net.', TailscaleIPs: ['100.106.7.10'], Online: true },
+      two: { HostName: 'DSM-GU', DNSName: 'dsm-gu.tail1b516f.ts.net.', TailscaleIPs: ['100.86.24.52'], Online: true }
+    }
+  };
+  const prismRenamed = {
+    tun_active: true,
+    logged_in: true,
+    backend_state: 'Running',
+    self_node: { hostname: 'p-work', dns_name: 'p-work.tail1b516f.ts.net.', tailscale_ip: '100.98.34.107', online: true },
+    peers: [
+      { hostname: 'DSM-GU', dns_name: 'dsm-gu.tail1b516f.ts.net.', tailscale_ip: '100.86.24.52', online: true },
+      { hostname: 'p-knight', dns_name: 'p-knight.tail1b516f.ts.net.', tailscale_ip: '100.106.7.106', online: true }
+    ]
+  };
+  const dir = mergeDirectory(tsRenamed, prismRenamed);
+  assert.equal(dir.selfName, 's-work');
+  assert.equal(dir.peersByIp.get('100.106.7.10'), 's-knight');
+  assert.equal(dir.peersByIp.get('100.86.24.52'), 'DSM-GU');
+
+  // Legacy autoHost "knight" matches both s-knight (via HostName alias) and p-knight (via p- prefix) before DSM-GU
+  const legacyRoutes = routesFor({ url: 'http://100.71.86.74:17374', autoHost: 'knight' }, dir);
+  assert.equal(legacyRoutes[0].url, 'http://100.106.7.10:17374');
+  assert.equal(legacyRoutes[0].exact, true);
+  assert.equal(legacyRoutes[1].url, 'http://100.106.7.106:17374');
+  assert.equal(legacyRoutes[1].matched, true);
+  assert.equal(legacyRoutes[2].url, 'http://100.86.24.52:17374');
+  assert.equal(legacyRoutes[2].matched, false);
+
+  // Full end-to-end recovery when a peer was paired as "readytowork" and later renamed to "p-work" on a new IP
+  const root = directory(t);
+  const port = await freePort();
+  const make = (id, opts) => {
+    const paths = { environmentIdPath: join(root, id), remoteBridgeSecretsPath: join(root, id + '.private') };
+    writeFileSync(paths.environmentIdPath, id);
+    const settings = createSettingsStore(join(root, id + '.json'));
+    if (id === 'WORK') settings.update({ remoteBridge: { server: { enabled: true, port } } });
+    const bridge = createRemoteBridge({
+      paths,
+      settings,
+      engine: {
+        getExactLocalThreadSnapshot: async (tid) => fixture('WORK', 23, tid),
+        getLocalCommonShell: () => ({})
+      },
+      ...opts
+    });
+    t.after(() => bridge.stop());
+    return bridge;
+  };
+
+  let workDir = mergeDirectory(null, {
+    tun_active: true,
+    logged_in: true,
+    backend_state: 'Running',
+    self_node: { hostname: 'prismdesk-readytowork', dns_name: 'prismdesk-readytowork.ts.net.', tailscale_ip: '100.98.34.107', online: true },
+    peers: []
+  });
+  const work = make('WORK', {
+    hostnameFn: () => 'ReadyToWork',
+    tailscaleProbe: async () => workDir,
+    networkInterfaces: () => ({ PrismDesk: [{ address: '100.98.34.107' }] }),
+    createHttpListener: (...args) => {
+      const s = http.createServer(...args);
+      const listen = s.listen.bind(s);
+      s.listen = (p, _host, done) => listen(p, '127.0.0.1', done);
+      return s;
+    }
+  });
+  await work.configure();
+  const { code } = await work.manage('getRemoteBridgePairingCode');
+  assert.equal(protocol.decodePairingCode(code).autoHost, 'readytowork');
+
+  // Unrelated bridge on another Tailscale node returns 401 (no valid proof)
+  const otherNode = http.createServer((_req, res) => {
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: false, code: 'UNAUTHORIZED' }));
+  });
+  await new Promise((resolve) => otherNode.listen(0, '127.0.0.1', resolve));
+  t.after(() => { otherNode.closeAllConnections(); otherNode.close(); });
+
+  // Now remote machine is renamed to "p-work" and moves to a brand-new IP 100.98.34.200
+  workDir = mergeDirectory(null, {
+    tun_active: true,
+    logged_in: true,
+    backend_state: 'Running',
+    self_node: { hostname: 'p-work', dns_name: 'p-work.tail1b516f.ts.net.', tailscale_ip: '100.98.34.200', online: true },
+    peers: []
+  });
+  let clientDir = mergeDirectory(null, {
+    tun_active: true,
+    logged_in: true,
+    backend_state: 'Running',
+    self_node: { hostname: 'p-knight', dns_name: 'p-knight.tail1b516f.ts.net.', tailscale_ip: '100.106.7.106', online: true },
+    peers: [
+      { hostname: 'DSM-GU', dns_name: 'dsm-gu.tail1b516f.ts.net.', tailscale_ip: '100.86.24.52', online: true },
+      { hostname: 'p-work', dns_name: 'p-work.tail1b516f.ts.net.', tailscale_ip: '100.98.34.200', online: true }
+    ]
+  });
+
+  const sent = [];
+  let tick = 0;
+  const knight = make('KNIGHT', {
+    now: () => tick,
+    tailscaleProbe: async () => clientDir,
+    httpRequest(url, opts, cb) {
+      sent.push({ host: url.hostname, headers: opts.headers });
+      const copy = new URL(url);
+      copy.hostname = '127.0.0.1';
+      if (url.hostname === '100.86.24.52') copy.port = otherNode.address().port;
+      return http.request(copy, opts, cb);
+    }
+  });
+  await knight.configure();
+  const peer = await knight.manage('upsertRemoteBridgePeer', { code, verify: true });
+  assert.equal(peer.verifyStatus, 'verified');
+
+  const live = await knight.fetchRemoteLive('WORK', 'thread:renamed');
+  assert.equal(live.remote.status, 'connected');
+  assert.equal(live.context.tps, 23);
+  assert.equal(knight.getStatus().peerRoutes[peer.id].url, 'http://100.98.34.200:' + port);
+  assert.equal(knight.getStatus().peerRoutes[peer.id].provider, 'PrismDesk');
+  assert.ok(sent.every((r) => !r.headers.Authorization && r.headers['x-bridge-mac']));
+
+  // If the renamed peer goes offline while an unrelated node returning 401 stays online, report "offline" (not identityMismatch)
+  clientDir = mergeDirectory(null, {
+    tun_active: true,
+    logged_in: true,
+    backend_state: 'Running',
+    self_node: { hostname: 'p-knight', dns_name: 'p-knight.tail1b516f.ts.net.', tailscale_ip: '100.106.7.106', online: true },
+    peers: [
+      { hostname: 'DSM-GU', dns_name: 'dsm-gu.tail1b516f.ts.net.', tailscale_ip: '100.86.24.52', online: true }
+    ]
+  });
+  await knight.configure();
+  const offlineLive = await knight.fetchRemoteLive('WORK', 'thread:renamed');
+  assert.equal(offlineLive.remote.status, 'offline');
+});
