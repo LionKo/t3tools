@@ -206,6 +206,180 @@ test('readSidebarThreadStatuses enforces priority, keeps needs-input even after 
   }
 });
 
+test('readSidebarThreadStatuses classifies awaited pendingBackgroundTasks and active subagents as running (blue)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3tools-sidebar-waiting-'));
+  try {
+    const { db, dbPath, envPath } = createTempStateDb(dir);
+    db.exec(`
+      ALTER TABLE orchestration_v2_projection_threads ADD COLUMN active_provider_thread_id TEXT;
+      CREATE TABLE orchestration_v2_projection_provider_threads (
+        provider_thread_id TEXT PRIMARY KEY,
+        thread_id TEXT,
+        status TEXT,
+        updated_at TEXT,
+        payload_json TEXT
+      );
+      CREATE TABLE orchestration_v2_projection_subagents (
+        subagent_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        started_at TEXT,
+        updated_at TEXT NOT NULL
+      );
+    `);
+
+    const insertThread = db.prepare(`
+      INSERT INTO orchestration_v2_projection_threads
+        (thread_id, title, active_provider_thread_id, updated_at, archived_at, deleted_at, payload_json)
+      VALUES (?, ?, ?, ?, NULL, NULL, ?)
+    `);
+    const insertRun = db.prepare(`
+      INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, status, requested_at, completed_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    const insertPt = db.prepare(`
+      INSERT INTO orchestration_v2_projection_provider_threads
+        (provider_thread_id, thread_id, status, updated_at, payload_json)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+    const insertSub = db.prepare(`
+      INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id, status, started_at, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+    const insertReq = db.prepare(`
+      INSERT INTO orchestration_v2_projection_runtime_requests
+        (runtime_request_id, thread_id, kind, status, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+
+    // 1. Read/completed run + awaited background command -> running (kind: waiting), NOT recent (purple)
+    insertThread.run(
+      'thread-bg-wait',
+      'Waiting bg command',
+      'pt-bg-active',
+      '2026-12-15T10:04:00.000Z',
+      JSON.stringify({ lastVisitedAt: '2026-12-15T10:05:00.000Z' })
+    );
+    insertRun.run('run-bg1', 'thread-bg-wait', 4, 'completed', '2026-12-15T10:00:00.000Z', '2026-12-15T10:04:00.000Z');
+    insertPt.run(
+      'pt-bg-active',
+      'thread-bg-wait',
+      'idle',
+      '2026-12-15T10:04:01.000Z',
+      JSON.stringify({
+        pendingBackgroundTasks: [
+          { taskId: 'call_1', kind: 'command', description: 'release-local.ps1', awaited: true }
+        ]
+      })
+    );
+
+    // 2. Non-awaited daemon task (awaited: false) -> should NOT be running; falls back to recent
+    insertThread.run(
+      'thread-bg-daemon',
+      'Daemon only',
+      'pt-daemon-active',
+      '2026-12-15T10:04:00.000Z',
+      JSON.stringify({ lastVisitedAt: '2026-12-15T10:05:00.000Z' })
+    );
+    insertRun.run('run-dm1', 'thread-bg-daemon', 1, 'completed', '2026-12-15T10:00:00.000Z', '2026-12-15T10:04:00.000Z');
+    insertPt.run(
+      'pt-daemon-active',
+      'thread-bg-daemon',
+      'idle',
+      '2026-12-15T10:04:01.000Z',
+      JSON.stringify({
+        pendingBackgroundTasks: [
+          { taskId: 'call_daemon', kind: 'command', description: 'vite dev', awaited: false }
+        ]
+      })
+    );
+
+    // 3. Stale pendingBackgroundTasks on an inactive provider_thread after handoff -> ignored
+    insertThread.run(
+      'thread-bg-stale-pt',
+      'Switched provider',
+      'pt-new',
+      '2026-12-15T10:04:00.000Z',
+      JSON.stringify({ lastVisitedAt: '2026-12-15T10:05:00.000Z' })
+    );
+    insertRun.run('run-st1', 'thread-bg-stale-pt', 2, 'completed', '2026-12-15T10:00:00.000Z', '2026-12-15T10:04:00.000Z');
+    insertPt.run(
+      'pt-old',
+      'thread-bg-stale-pt',
+      'idle',
+      '2026-12-15T10:01:00.000Z',
+      JSON.stringify({ pendingBackgroundTasks: [{ taskId: 'call_old', awaited: true }] })
+    );
+    insertPt.run(
+      'pt-new',
+      'thread-bg-stale-pt',
+      'idle',
+      '2026-12-15T10:04:00.000Z',
+      JSON.stringify({ pendingBackgroundTasks: [] })
+    );
+
+    // 4. Read/completed run + running child subagent -> running (kind: waiting)
+    insertThread.run(
+      'thread-sub-wait',
+      'Waiting subagent',
+      null,
+      '2026-12-15T10:04:00.000Z',
+      JSON.stringify({ lastVisitedAt: '2026-12-15T10:05:00.000Z' })
+    );
+    insertRun.run('run-sw1', 'thread-sub-wait', 1, 'completed', '2026-12-15T10:00:00.000Z', '2026-12-15T10:04:00.000Z');
+    insertSub.run('sub-1', 'thread-sub-wait', 'running', '2026-12-15T10:03:00.000Z', '2026-12-15T10:04:00.000Z');
+
+    // 5. Pending approval + awaited background task -> needs-input still wins
+    insertThread.run(
+      'thread-bg-approval',
+      'Waiting + approval',
+      'pt-app',
+      '2026-12-15T10:04:00.000Z',
+      JSON.stringify({ lastVisitedAt: '2026-12-15T10:05:00.000Z' })
+    );
+    insertRun.run('run-ba1', 'thread-bg-approval', 1, 'completed', '2026-12-15T10:00:00.000Z', '2026-12-15T10:04:00.000Z');
+    insertPt.run(
+      'pt-app',
+      'thread-bg-approval',
+      'idle',
+      '2026-12-15T10:04:01.000Z',
+      JSON.stringify({ pendingBackgroundTasks: [{ taskId: 'call_app', awaited: true }] })
+    );
+    insertReq.run('req-ba1', 'thread-bg-approval', 'approval', 'pending', '2026-12-15T10:04:02.000Z');
+
+    const adapter = createT3StateAdapter({ stateDbPath: dbPath, environmentIdPath: envPath });
+    const now = Date.parse('2026-12-15T10:20:00.000Z');
+    const first = adapter.readSidebarThreadStatuses(now);
+
+    assert.equal(first.threads['thread-bg-wait']?.state, 'running');
+    assert.equal(first.threads['thread-bg-wait']?.kind, 'waiting');
+    assert.equal(first.threads['thread-bg-daemon']?.state, 'recent');
+    assert.equal(first.threads['thread-bg-stale-pt']?.state, 'recent');
+    assert.equal(first.threads['thread-sub-wait']?.state, 'running');
+    assert.equal(first.threads['thread-sub-wait']?.kind, 'waiting');
+    assert.equal(first.threads['thread-bg-approval']?.state, 'needs-input');
+    assert.deepEqual(first.counts, { needsInput: 1, running: 2, unreadFailed: 0, unreadDone: 0, recent: 2 });
+
+    // Once background task & subagent finish, both fall back smoothly to recent
+    db.prepare('UPDATE orchestration_v2_projection_provider_threads SET payload_json = ? WHERE provider_thread_id = ?')
+      .run(JSON.stringify({ pendingBackgroundTasks: [] }), 'pt-bg-active');
+    db.prepare("UPDATE orchestration_v2_projection_subagents SET status = 'completed' WHERE subagent_id = ?")
+      .run('sub-1');
+
+    const afterDone = adapter.readSidebarThreadStatuses(now);
+    assert.equal(afterDone.threads['thread-bg-wait']?.state, 'recent');
+    assert.equal(afterDone.threads['thread-sub-wait']?.state, 'recent');
+    assert.deepEqual(afterDone.counts, { needsInput: 1, running: 0, unreadFailed: 0, unreadDone: 0, recent: 4 });
+
+    adapter.close();
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('highlightSidebarStatus setting defaults true, validates boolean, and renders toggle in unified settings UI', () => {
   assert.equal(DEFAULT_SETTINGS.highlightSidebarStatus, true);
   assert.deepEqual(sanitizeSettingsPatch({ highlightSidebarStatus: false }), { highlightSidebarStatus: false });

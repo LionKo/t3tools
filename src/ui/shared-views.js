@@ -8635,10 +8635,10 @@ function renderSettingsViewHtml(statusData = null, fallbackSettings = null, {
                 <div class="pt-sb-legend-body">
                   <div class="pt-sb-legend-title">
                     <span class="pt-sb-legend-prio">P2</span>
-                    <span>正在运行 / 排队中</span>
+                    <span>正在运行 / 等待中</span>
                     <span class="pt-sb-legend-pulse-dot" title="呼吸脉冲"></span>
                   </div>
-                  <div class="pt-sb-legend-desc">会话正在执行或排队；当前选中时同样保留高亮并略微加深底板</div>
+                  <div class="pt-sb-legend-desc">会话正在执行、排队或等待后台任务/子代理；当前选中时同样保留高亮并略微加深底板</div>
                 </div>
               </div>
               <div class="pt-sb-legend-item" data-state="unread-failed">

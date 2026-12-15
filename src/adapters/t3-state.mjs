@@ -794,7 +794,7 @@ export function createT3StateAdapter(paths) {
    * Summarize sidebar-relevant statuses across all active (non-deleted, non-archived) threads:
    * Priority:
    *  1. needs-input   — pending approval / user_input runtime request (NEVER cleared by visiting)
-   *  2. running       — active/queued run (NEVER cleared by visiting)
+   *  2. running       — active/queued/preparing run, or waiting on awaited background tasks / active subagents (NEVER cleared by visiting)
    *  3. unread-failed — latest run failed and completed after lastVisitedAt (not settled)
    *  4. unread-done   — latest run completed after lastVisitedAt (not settled)
    *  5. recent        — latest task activity within the last 1 hour (not settled)
@@ -854,7 +854,7 @@ export function createT3StateAdapter(paths) {
           const activeRunsStmt = prepareCached(conn, 'sidebarActiveRuns', 'orchestration_v2_projection_runs', `
             SELECT thread_id, status, requested_at
             FROM orchestration_v2_projection_runs
-            WHERE status IN ('running', 'starting', 'waiting', 'queued')
+            WHERE status IN ('running', 'starting', 'waiting', 'queued', 'preparing')
             ORDER BY ordinal DESC
           `);
           for (const row of activeRunsStmt.all()) {
@@ -892,15 +892,78 @@ export function createT3StateAdapter(paths) {
           }
         }
 
+        // Background tasks awaited by a thread (T3 Code shows "等待中" even after the LLM run completed).
+        // Predicate matches T3 Code's partial index orchestration_v2_projection_provider_threads_pending_tasks_idx.
+        const waitingBgByThread = new Map();
+        if (tables.has('orchestration_v2_projection_provider_threads')) {
+          const ptCols = getTableColumns(db, 'orchestration_v2_projection_provider_threads');
+          if (ptCols.has('thread_id') && ptCols.has('payload_json')) {
+            const ptIdCol = ptCols.has('provider_thread_id') ? 'provider_thread_id' : 'NULL';
+            const ptUpdatedCol = ptCols.has('updated_at') ? 'updated_at' : 'NULL';
+            const pendingBgStmt = prepareCached(conn, 'sidebarPendingBgTasks', 'orchestration_v2_projection_provider_threads', `
+              SELECT ${ptIdCol} AS provider_thread_id, thread_id, ${ptUpdatedCol} AS updated_at, payload_json
+              FROM orchestration_v2_projection_provider_threads
+              WHERE CASE WHEN json_valid(payload_json)
+                THEN json_array_length(payload_json, '$.pendingBackgroundTasks') > 0
+                ELSE 0 END
+            `);
+            if (pendingBgStmt) {
+              for (const row of pendingBgStmt.all()) {
+                const tid = String(row.thread_id || '').trim();
+                if (!tid) continue;
+                const ptPayload = parseJsonSafe(row.payload_json, null);
+                const tasks = Array.isArray(ptPayload?.pendingBackgroundTasks) ? ptPayload.pendingBackgroundTasks : [];
+                const hasAwaitedTask = tasks.some(task => task && typeof task === 'object' && task.awaited !== false);
+                if (!hasAwaitedTask) continue;
+                const providerThreadId = String(row.provider_thread_id || '').trim();
+                const sinceMs = isoToMs(row.updated_at);
+                let list = waitingBgByThread.get(tid);
+                if (!list) {
+                  list = [];
+                  waitingBgByThread.set(tid, list);
+                }
+                list.push({ providerThreadId, sinceMs });
+              }
+            }
+          }
+        }
+
+        // Active child subagents that keep a parent thread in "waiting" state after its turn ends.
+        const waitingSubagentByThread = new Map();
+        if (tables.has('orchestration_v2_projection_subagents')) {
+          const subCols = getTableColumns(db, 'orchestration_v2_projection_subagents');
+          if (subCols.has('thread_id') && subCols.has('status')) {
+            const subStartedCol = subCols.has('started_at') ? 'started_at' : 'NULL';
+            const subUpdatedCol = subCols.has('updated_at') ? 'updated_at' : 'NULL';
+            const activeSubStmt = prepareCached(conn, 'sidebarActiveSubagents', 'orchestration_v2_projection_subagents', `
+              SELECT thread_id, status, ${subStartedCol} AS started_at, ${subUpdatedCol} AS updated_at
+              FROM orchestration_v2_projection_subagents
+              WHERE status IN ('running', 'starting', 'waiting', 'queued', 'preparing')
+            `);
+            if (activeSubStmt) {
+              for (const row of activeSubStmt.all()) {
+                const tid = String(row.thread_id || '').trim();
+                if (!tid) continue;
+                const sinceMs = isoToMs(row.started_at) || isoToMs(row.updated_at);
+                const prev = waitingSubagentByThread.get(tid);
+                if (!prev || (sinceMs != null && (prev.sinceMs == null || sinceMs < prev.sinceMs))) {
+                  waitingSubagentByThread.set(tid, { status: String(row.status || 'waiting'), sinceMs });
+                }
+              }
+            }
+          }
+        }
+
         const threadCols = getTableColumns(db, 'orchestration_v2_projection_threads');
         const envCol = threadCols.has('environment_id') ? 'environment_id' : 'NULL';
+        const activePtCol = threadCols.has('active_provider_thread_id') ? 'active_provider_thread_id' : 'NULL';
         const payloadCol = threadCols.has('payload_json') ? 'payload_json' : 'NULL';
         const updatedCol = threadCols.has('updated_at') ? 'updated_at' : 'NULL';
         const archivedFilter = threadCols.has('archived_at') ? ' AND archived_at IS NULL' : '';
         const deletedFilter = threadCols.has('deleted_at') ? ' AND deleted_at IS NULL' : '';
 
         const threadRows = db.prepare(`
-          SELECT ${envCol} AS environment_id, thread_id, ${updatedCol} AS updated_at, ${payloadCol} AS payload_json
+          SELECT ${envCol} AS environment_id, thread_id, ${activePtCol} AS active_provider_thread_id, ${updatedCol} AS updated_at, ${payloadCol} AS payload_json
           FROM orchestration_v2_projection_threads
           WHERE 1 = 1${deletedFilter}${archivedFilter}
         `).all();
@@ -915,25 +978,32 @@ export function createT3StateAdapter(paths) {
 
           const pending = pendingByThread.get(tid);
           const activeRun = activeRunByThread.get(tid);
+          const activePtId = String(row.active_provider_thread_id || '').trim();
+          const waitingBgList = waitingBgByThread.get(tid);
+          const waitingBg = waitingBgList
+            ? (waitingBgList.find(item => !activePtId || !item.providerThreadId || item.providerThreadId === activePtId) || null)
+            : null;
+          const waitingSubagent = waitingSubagentByThread.get(tid) || null;
+          const waitingSinceMs = waitingBg?.sinceMs || waitingSubagent?.sinceMs || null;
           if (pending) {
             threads[tid] = {
               state: 'needs-input',
               kind: pending.kind || 'approval',
               environmentId: rowEnv,
               pendingCount: pending.count,
-              sinceMs: pending.createdAtMs || activeRun?.startedAtMs || null,
+              sinceMs: pending.createdAtMs || activeRun?.startedAtMs || waitingSinceMs || null,
               completedAtMs: null
             };
             counts.needsInput += 1;
             continue;
           }
 
-          if (activeRun) {
+          if (activeRun || waitingBg || waitingSubagent) {
             threads[tid] = {
               state: 'running',
-              kind: activeRun.status || 'running',
+              kind: activeRun ? (activeRun.status || 'running') : 'waiting',
               environmentId: rowEnv,
-              sinceMs: activeRun.startedAtMs || null,
+              sinceMs: activeRun ? (activeRun.startedAtMs || null) : waitingSinceMs,
               completedAtMs: null
             };
             counts.running += 1;
