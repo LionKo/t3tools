@@ -1856,6 +1856,61 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
           }
           return;
         }
+        if (act === 'save-codex-prewarm-config') {
+          const card = viewSettingsEl?.querySelector('[data-pt-codex-prewarm-card]');
+          if (!card) return;
+          const workStart = String(card.querySelector('[data-codex-prewarm-input="workStart"]')?.value || '10:00').trim();
+          const workEnd = String(card.querySelector('[data-codex-prewarm-input="workEnd"]')?.value || '20:00').trim();
+          const burnDurationMinutes = Number(card.querySelector('[data-codex-prewarm-input="burnDurationMinutes"]')?.value || 120);
+          const bufferMinutes = Number(card.querySelector('[data-codex-prewarm-input="bufferMinutes"]')?.value || 5);
+          const accountId = String(card.querySelector('[data-codex-prewarm-input="accountId"]')?.value || 'codex').trim();
+          const minWeeklyRemainingPercent = Number(card.querySelector('[data-codex-prewarm-input="minWeeklyRemainingPercent"]')?.value ?? 10);
+          const weekdays = [...card.querySelectorAll('[data-codex-prewarm-weekday]:checked')].map(el => Number(el.getAttribute('data-codex-prewarm-weekday'))).filter(Number.isInteger);
+          if (!weekdays.length) {
+            showToast('请至少选择一个生效工作日');
+            return;
+          }
+          const res = await postApi('/api/codex/prewarm/apply', {
+            workStart,
+            workEnd,
+            burnDurationMinutes,
+            bufferMinutes,
+            accountId,
+            minWeeklyRemainingPercent,
+            weekdays
+          }).catch(() => null);
+          if (res?.ok && res.data) {
+            statusData = { ...(statusData || {}), codexPrewarm: res.data };
+            await fetchStatus();
+            renderShellStatus({ forceSettings: true });
+            showToast('已保存预热参数 · 锚点 ' + (res.data.anchors || []).join(' / '));
+          } else {
+            showToast(res?.error || '保存 Codex 预热参数失败');
+          }
+          return;
+        }
+        if (act === 'trigger-codex-prewarm') {
+          const btnEl = target.closest?.('[data-pt-action]');
+          if (btnEl) btnEl.disabled = true;
+          showToast('正在以极简 Token 触发 Codex 5h 预热...');
+          const res = await postApi('/api/codex/prewarm/trigger', { force: true }).catch(() => null);
+          if (res?.ok && res.data) {
+            if (res.data.status) statusData = { ...(statusData || {}), codexPrewarm: res.data.status };
+            await fetchStatus();
+            renderShellStatus({ forceSettings: true });
+            if (res.data.ok && res.data.triggered) {
+              showToast('预热成功（消耗 ' + (res.data.tokens?.totalTokens || 0) + ' tokens）');
+            } else if (res.data.skipped) {
+              showToast(res.data.reasonLabel || '已跳过本次预热');
+            } else {
+              showToast(res.data.error || 'Codex 预热失败');
+            }
+          } else {
+            renderShellStatus({ forceSettings: true });
+            showToast(res?.error || 'Codex 预热执行失败');
+          }
+          return;
+        }
         if (act === 'pick-t3-exe') {
           postHostMessage({ action: 'pickT3Executable' });
           return;
@@ -2106,6 +2161,25 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
             }
           } else {
             showToast(res?.error || '保存 Antigravity 规则设置失败');
+            renderShellStatus({ forceSettings: true });
+          }
+          return;
+        }
+        if (e.target.dataset.codexPrewarmSetting) {
+          const key = e.target.dataset.codexPrewarmSetting;
+          const value = Boolean(e.target.checked);
+          const res = await postApi('/api/codex/prewarm/apply', { [key]: value }).catch(() => null);
+          if (res?.ok && res.data) {
+            statusData = { ...(statusData || {}), codexPrewarm: res.data };
+            await fetchStatus();
+            renderShellStatus({ forceSettings: true });
+            if (key === 'enabled') {
+              showToast(value ? ('已开启 Codex 5h 自动预热（锚点 ' + (res.data.anchors || []).join(' / ') + '）') : '已关闭 Codex 5h 自动预热');
+            } else {
+              showToast(value ? '已开启重置后空闲自动补开' : '已关闭重置后空闲自动补开');
+            }
+          } else {
+            showToast(res?.error || '保存 Codex 预热设置失败');
             renderShellStatus({ forceSettings: true });
           }
           return;

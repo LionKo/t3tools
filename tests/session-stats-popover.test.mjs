@@ -736,7 +736,8 @@ test('renderTtftPopoverHtml and renderContextPopoverHtml render rich details, Co
     }
   };
   const codexTtftHtml = uiHelpers.renderTtftPopoverHtml(codexLive);
-  assert.ok(codexTtftHtml.includes('Codex 暂不含原生首字计时'));
+  assert.ok(codexTtftHtml.includes('Codex 在每轮完成后更新首字时间'));
+  assert.ok(uiHelpers.renderTtftPopoverHtml({ context: { providerDriver: 'codex', ttftMs: 2180 } }).includes('近 10 轮均值'));
   assert.ok(codexTtftHtml.includes('最近整步耗时'));
   assert.ok(codexTtftHtml.includes('近期整步耗时'));
 

@@ -89,7 +89,7 @@ function isRetryMessage(eventType = '', msg = '') {
  * - Correlates "Reconnecting... 1/5" retry errors onto the subsequent request instead of counting
  *   them as separate failed requests (P2 #14).
  */
-export function parseCodexRolloutContent(rawText, { filePath = '', pricing, threadLink = null } = {}) {
+export function parseCodexRolloutContent(rawText, { filePath = '', pricing, threadLink = null, ttftSinceMs = 0 } = {}) {
   if (!rawText) return { requests: [], latestContext: null, rateLimitWindows: [], nativeThreadId: '', accountId: 'codex' };
   const lines = rawText.split('\n');
   const fileIdMatch = filePath.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/i);
@@ -102,6 +102,7 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
 
   const rateLimitMap = new Map();
   const seenResponseIds = new Set();
+  const turnTtft = new Map();
   const rawEvents = [];
 
   // Pass 1: Extract ordered raw events without corrupting timing/retry state on paired duplicates
@@ -117,6 +118,15 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
     if (obj.type === 'session_meta' && obj.payload) {
       const metaId = String(obj.payload.id || obj.payload.thread_id || obj.payload.session_id || '').trim();
       if (metaId) nativeThreadId = metaId;
+      continue;
+    }
+
+    if (obj.type === 'event_msg' && obj.payload?.type === 'task_complete') {
+      const { turn_id, time_to_first_token_ms: ms, error } = obj.payload;
+      if (turn_id && !error && Number.isFinite(tsMs) && tsMs >= ttftSinceMs &&
+          Number.isSafeInteger(ms) && ms >= 0 && ms < 3600000) {
+        turnTtft.set(String(turn_id), ms);
+      }
       continue;
     }
 
@@ -389,6 +399,10 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
       const dedupeKey = ev.responseId ? JSON.stringify(['codex', originSid, ev.responseId]) : null;
       const id = ev.responseId ? `codex:${originSid}:${ev.responseId}` : `codex:${originSid}:${timestampMs}:${seq}`;
       const resolvedMax = ev.maxWindow || lastContextWindow;
+      // Consume once, after ledger/legacy deduplication, on the first output of this turn.
+      const ttftMs = outputTokens > 0 && originSid === nativeThreadId
+        ? turnTtft.get(ev.turnId) ?? null : null;
+      if (ttftMs != null) turnTtft.delete(ev.turnId);
 
       requests.push({
         id,
@@ -412,7 +426,7 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
         thinkingTokens: reasoningTokens,
         contextUsedTokens: totalInput,
         contextMaxTokens: resolvedMax,
-        ttftMs: null,
+        ttftMs,
         streamingMs: null,
         durationMs,
         tps,
@@ -509,6 +523,10 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
 }
 
 export function createCodexAdapter({ paths, store, pricing, t3State }) {
+  // Keep the same activation boundary when a resumed rollout is reparsed after restart.
+  const savedSince = Number(store.getMeta?.('codex_ttft_since_ms'));
+  const ttftSinceMs = savedSince > 0 ? savedSince : Date.now();
+  if (!(savedSince > 0)) store.setMeta?.('codex_ttft_since_ms', ttftSinceMs);
   const rolloutMetaCache = new Map(); // filePath -> { stamp, sessionId, accountId, defaultAccountId, requestCount, usageCount, latestContext, rateLimitWindows, hydrated }
   const rateLimitsByAccount = new Map();
   const sessionIndexCache = new Map(); // indexPath -> { stamp, titles: Map<id, title> }
@@ -634,7 +652,7 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
     if (rawText === null) return { status: 'skipped-zst' };
 
     const threadLink = guessedId ? threadIndex.nativeToThread.get(guessedId) : null;
-    const parsed = parseCodexRolloutContent(rawText, { filePath, pricing, threadLink });
+    const parsed = parseCodexRolloutContent(rawText, { filePath, pricing, threadLink, ttftSinceMs });
     const resolvedId = parsed.nativeThreadId || guessedId;
     const finalLink = (!threadLink && resolvedId) ? threadIndex.nativeToThread.get(resolvedId) : threadLink;
     const accountId = finalLink?.accountId || defaultAccountId || parsed.accountId || 'codex';

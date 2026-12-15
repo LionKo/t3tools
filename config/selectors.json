@@ -34,6 +34,10 @@
       "[data-slot=\"sidebar\"]",
       "aside"
     ],
+    "threadItem": [
+      "[data-thread-item]",
+      "[data-thread-id]"
+    ],
     "rightPanel": [
       "[data-workspace-area]:not([data-workspace-area=\"conversation\"]):not([data-workspace-area=\"sidebar\"])",
       "[data-slot=\"right-panel\"]",

@@ -8,6 +8,7 @@ import { createSettingsStore } from '../src/core/settings.mjs';
 import { createRuntimeContext, probeRunningDaemon, startDaemon, PLUGIN_VERSION } from '../src/host/daemon.mjs';
 import { createPrivacyGuard, restorePrivacyEnvBackup } from '../src/host/privacy-guard.mjs';
 import { restoreAntigravityRulesBackup } from '../src/host/antigravity-rules.mjs';
+import { createCodexPrewarmManager } from '../src/host/codex-prewarm.mjs';
 import {
   inspectShortcuts,
   patchT3Launchers,
@@ -388,6 +389,36 @@ async function cmdSnapshot() {
   }
 }
 
+async function cmdCodexPrewarm() {
+  const sub = args[1] || 'status';
+  const ctx = createRuntimeContext({}, { deferFolderSync: true, enableRemoteUpdateCheck: false });
+  const mgr = createCodexPrewarmManager({
+    paths: ctx.paths,
+    settings: ctx.settings,
+    quotaAdapter: ctx.quotaAdapter,
+    t3State: ctx.t3State
+  });
+  try {
+    if (sub === 'status') {
+      console.log(JSON.stringify(mgr.getStatus(), null, 2));
+      return;
+    }
+    if (sub === 'run') {
+      const force = args.includes('--force');
+      const res = force ? await mgr.triggerNow({ force: true }) : await mgr.tick();
+      console.log(JSON.stringify(res, null, 2));
+      if (res && res.ok === false) process.exitCode = 1;
+      return;
+    }
+    console.log('用法: node bin/t3tools.mjs codex-prewarm <status|run> [--force]');
+    process.exitCode = 1;
+  } finally {
+    await mgr.stop();
+    ctx.folderSync.stop?.();
+    ctx.close();
+  }
+}
+
 try {
   if (command === 'start') await cmdStart();
   else if (command === 'launch') await cmdLaunch();
@@ -400,8 +431,9 @@ try {
   else if (command === 'status') await cmdStatus();
   else if (command === 'doctor') await cmdDoctor();
   else if (command === 'snapshot') await cmdSnapshot();
+  else if (command === 'codex-prewarm') await cmdCodexPrewarm();
   else {
-    console.log('用法: node bin/t3tools.mjs <tray|start|launch|patch-debug|relaunch-t3|stop|install|uninstall|status|doctor|snapshot>');
+    console.log('用法: node bin/t3tools.mjs <tray|start|launch|patch-debug|relaunch-t3|stop|install|uninstall|status|doctor|snapshot|codex-prewarm>');
     process.exitCode = 1;
   }
 } catch (err) {

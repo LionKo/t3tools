@@ -12,6 +12,8 @@ import { execFileSync } from 'node:child_process';
 import {
   buildSanitizedRemoteLivePayload,
   validateRemoteLivePayload,
+  buildSanitizedRemoteSidebarStatusesPayload,
+  validateRemoteSidebarStatusesPayload,
   encodePairingCode,
   decodePairingCode,
   isValidEnvironmentId,
@@ -214,6 +216,8 @@ export function createRemoteBridge({
     penalties = new Map(),
     lastGood = new Map(),
     transientStreaks = new Map(),
+    sidebarStatusCache = new Map(),
+    sidebarInflight = new Map(),
     peerAgents = new Map(),
     controllers = new Set(),
     retryTimers = new Set(),
@@ -481,7 +485,7 @@ export function createRemoteBridge({
           const url = new URL(req.url, 'http://localhost');
           const env = localEnvironmentId(),
             machineLabel = effectiveLocalMachineLabel();
-          if (!['/api/remote/info', '/api/remote/live'].includes(url.pathname))
+          if (!['/api/remote/info', '/api/remote/live', '/api/remote/sidebar-statuses'].includes(url.pathname))
             return error(404, 'NOT_FOUND');
           if (!env) return error(503, 'DATA_UNAVAILABLE');
           if (url.pathname === '/api/remote/info')
@@ -489,6 +493,23 @@ export function createRemoteBridge({
               ok: true,
               data: { protocolVersion: 1, environmentId: env, machineLabel, version }
             });
+          if (url.pathname === '/api/remote/sidebar-statuses') {
+            const raw = engine.getLocalSidebarThreadStatuses?.() || null;
+            if (generation !== epoch) return error(503, 'DATA_UNAVAILABLE');
+            const payload = buildSanitizedRemoteSidebarStatusesPayload(raw, { environmentId: env });
+            const etag = '"' + createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 24) + '"';
+            if (req.headers['if-none-match'] === etag) {
+              res.writeHead(304, {
+                ...(auth ? { 'x-bridge-proof': auth.response(304, etag, '') } : {}),
+                'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff',
+                ETag: etag
+              });
+              res.end();
+              return;
+            }
+            return send(200, { ok: true, data: payload }, { etag });
+          }
           const threadId = url.searchParams.get('threadId');
           if (!isValidThreadId(threadId)) return error(400, 'INVALID_THREAD');
           const snapshot = await engine.getExactLocalThreadSnapshot(threadId, { allowFallback: false });
@@ -615,6 +636,8 @@ export function createRemoteBridge({
     penalties.clear();
     lastGood.clear();
     transientStreaks.clear();
+    sidebarStatusCache.clear();
+    sidebarInflight.clear();
     lifecycle = lifecycle.then(async () => {
       await closeServer();
       await reconcile(generation);
@@ -706,6 +729,8 @@ export function createRemoteBridge({
                 } catch {}
                 if (res.statusCode === 404 && body?.code === 'THREAD_NOT_FOUND')
                   return reject(new Error('threadNotFound'));
+                if (res.statusCode === 404 && body?.code === 'NOT_FOUND')
+                  return reject(Object.assign(new Error('offline'), { endpointNotFound: true }));
                 if (res.statusCode !== 200) {
                   const err = new Error('offline');
                   if (res.statusCode === 503 || res.statusCode === 429 || res.statusCode >= 500) {
@@ -914,6 +939,110 @@ export function createRemoteBridge({
       if (inflight.get(key) === pending) inflight.delete(key);
     }
   }
+  function refreshPeerSidebarStatuses(peer) {
+    if (stopped || !peer?.enabled) return Promise.resolve(null);
+    const token = peerToken(peer);
+    if (!token) return Promise.resolve(null);
+    if (sidebarInflight.has(peer.id)) return sidebarInflight.get(peer.id);
+    const generation = epoch;
+    const prev = sidebarStatusCache.get(peer.id) || null;
+    const job = (async () => {
+      const fetchOnce = async (useEtag = true) => {
+        if (peer.autoDiscover && !routes.has(peer.id)) await checkPeer(peer, token, true);
+        if (generation !== epoch || stopped) fail('reconfigured');
+        const targetPeer = peer.autoDiscover ? { ...peer, url: routes.get(peer.id).url } : peer;
+        const res = await request(targetPeer, token, '/api/remote/sidebar-statuses', {
+          etag: useEtag ? (prev?.etag || '') : '',
+          withMeta: true
+        });
+        if (res.notModified) {
+          if (!prev?.data) throw new Error('incompatible');
+          return { data: prev.data, etag: res.etag || prev.etag || '' };
+        }
+        return {
+          data: validateRemoteSidebarStatusesPayload(res.data, { expectedEnvironmentId: peer.environmentId }),
+          etag: res.etag || ''
+        };
+      };
+      try {
+        let fetched;
+        try {
+          fetched = await fetchOnce(true);
+        } catch (firstErr) {
+          if (generation !== epoch || stopped || firstErr?.endpointNotFound) throw firstErr;
+          if (peer.autoDiscover && !permanent.has(firstErr?.message) && routes.has(peer.id)) {
+            routes.delete(peer.id);
+            await checkPeer(peer, token, true);
+          } else if (!isRetryableError(firstErr)) throw firstErr;
+          if (firstErr.reusedSocket) destroyPeerAgents(peer.id);
+          fetched = await fetchOnce(!firstErr.reusedSocket);
+        }
+        if (generation !== epoch || stopped) return null;
+        const t = now();
+        sidebarStatusCache.set(peer.id, {
+          data: fetched.data,
+          etag: fetched.etag,
+          receivedAtMs: t,
+          until: t + 2000,
+          unsupportedUntil: 0
+        });
+        return fetched.data;
+      } catch (err) {
+        if (generation !== epoch || stopped) return null;
+        const t = now();
+        if (err?.endpointNotFound) {
+          sidebarStatusCache.set(peer.id, {
+            data: null,
+            etag: '',
+            receivedAtMs: 0,
+            until: t + 60000,
+            unsupportedUntil: t + 60000
+          });
+          return null;
+        }
+        sidebarStatusCache.set(peer.id, {
+          data: prev?.data && t - prev.receivedAtMs <= 15000 ? prev.data : null,
+          etag: prev?.etag || '',
+          receivedAtMs: prev?.receivedAtMs || 0,
+          until: t + 5000,
+          unsupportedUntil: 0
+        });
+        return null;
+      }
+    })();
+    sidebarInflight.set(peer.id, job);
+    return job.finally(() => {
+      if (sidebarInflight.get(peer.id) === job) sidebarInflight.delete(peer.id);
+    });
+  }
+
+  function getRemoteSidebarThreadStatuses({ triggerRefresh = true } = {}) {
+    const out = Object.create(null);
+    if (stopped || !Array.isArray(cfg.peers) || cfg.peers.length === 0) return out;
+    const t = now();
+    for (const peer of cfg.peers) {
+      if (!peer?.enabled || !peer.environmentId || !peerToken(peer)) continue;
+      const entry = sidebarStatusCache.get(peer.id);
+      if (entry?.data && t - entry.receivedAtMs <= STALE_GRACE_MS) {
+        out[peer.environmentId] = entry.data;
+      }
+      if (!triggerRefresh) continue;
+      const blockedByPenalty = penalties.get(peer.id)?.until > t;
+      const unsupported = entry?.unsupportedUntil > t;
+      if (!blockedByPenalty && !unsupported && (!entry || t >= entry.until) && !sidebarInflight.has(peer.id)) {
+        refreshPeerSidebarStatuses(peer).catch(() => {});
+      }
+    }
+    return out;
+  }
+
+  async function refreshRemoteSidebarThreadStatuses() {
+    if (stopped || !Array.isArray(cfg.peers) || cfg.peers.length === 0) return Object.create(null);
+    const enabledPeers = cfg.peers.filter((p) => p?.enabled && p.environmentId && peerToken(p));
+    await Promise.all(enabledPeers.map((p) => refreshPeerSidebarStatuses(p).catch(() => null)));
+    return getRemoteSidebarThreadStatuses({ triggerRefresh: false });
+  }
+
   async function fetchRemoteLive(environmentId, threadId, override) {
     const peer = cfg.peers.find((p) => p.environmentId === environmentId);
     const status =
@@ -1127,6 +1256,8 @@ export function createRemoteBridge({
     localEnvironmentId,
     fetchRemoteLive,
     resolveLiveSnapshot: fetchRemoteLive,
+    getRemoteSidebarThreadStatuses,
+    refreshRemoteSidebarThreadStatuses,
     manage
   };
 }

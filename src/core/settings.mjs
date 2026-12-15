@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS = {
   launchOnStartup: false,
   showComposerBar: true,
   showOverviewCard: true,
+  highlightSidebarStatus: true,
   overviewMode: 'adaptive',
   overviewCollapsed: false,
   overviewPosition: { right: 18, top: 56 },
@@ -50,6 +51,17 @@ export const DEFAULT_SETTINGS = {
     includeNativeGemini: true,
     mode: 'preset',
     customContent: ''
+  },
+  codexPrewarm: {
+    enabled: false,
+    accountId: 'codex',
+    workStart: '10:00',
+    workEnd: '20:00',
+    burnDurationMinutes: 120,
+    bufferMinutes: 5,
+    weekdays: [1, 2, 3, 4, 5],
+    adaptiveRearm: true,
+    minWeeklyRemainingPercent: 10
   },
   anomalyConfig: {
     maxGapMs: 180000,
@@ -98,6 +110,7 @@ export function sanitizeSettingsPatch(patch) {
     'launchOnStartup',
     'showComposerBar',
     'showOverviewCard',
+    'highlightSidebarStatus',
     'overviewCollapsed'
   ]) {
     if (Object.prototype.hasOwnProperty.call(patch, boolKey)) {
@@ -262,6 +275,72 @@ export function sanitizeSettingsPatch(patch) {
     }
     clean.antigravityProgressRule = cleanRule;
   }
+  if (Object.hasOwn(patch, 'codexPrewarm')) {
+    const cp = patch.codexPrewarm;
+    if (!cp || typeof cp !== 'object' || Array.isArray(cp)) throw new Error('codexPrewarm 必须为对象');
+    const cleanPrewarm = {};
+    for (const boolKey of ['enabled', 'adaptiveRearm']) {
+      if (!Object.hasOwn(cp, boolKey)) continue;
+      if (typeof cp[boolKey] !== 'boolean') throw new Error(`${boolKey} 必须为布尔值`);
+      cleanPrewarm[boolKey] = cp[boolKey];
+    }
+    if (Object.hasOwn(cp, 'accountId')) {
+      if (typeof cp.accountId !== 'string') throw new Error('accountId 必须为字符串');
+      const id = cp.accountId.trim();
+      if (!/^[A-Za-z0-9._-]{1,64}$/.test(id)) throw new Error('accountId 格式无效');
+      cleanPrewarm.accountId = id;
+    }
+    const parseHHMM = v => {
+      if (typeof v !== 'string') return null;
+      const m = v.trim().match(/^(\d{1,2}):(\d{2})$/);
+      if (!m) return null;
+      const hh = Number(m[1]);
+      const mm = Number(m[2]);
+      if (!Number.isInteger(hh) || !Number.isInteger(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+      return { mins: hh * 60 + mm, text: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}` };
+    };
+    let parsedStart = null;
+    let parsedEnd = null;
+    if (Object.hasOwn(cp, 'workStart')) {
+      parsedStart = parseHHMM(cp.workStart);
+      if (!parsedStart) throw new Error('workStart 必须为 HH:MM 格式');
+      cleanPrewarm.workStart = parsedStart.text;
+    }
+    if (Object.hasOwn(cp, 'workEnd')) {
+      parsedEnd = parseHHMM(cp.workEnd);
+      if (!parsedEnd) throw new Error('workEnd 必须为 HH:MM 格式');
+      cleanPrewarm.workEnd = parsedEnd.text;
+    }
+    if (parsedStart && parsedEnd && parsedEnd.mins <= parsedStart.mins) {
+      throw new Error('下班时间必须晚于上班时间');
+    }
+    if (Object.hasOwn(cp, 'burnDurationMinutes')) {
+      const n = Number(cp.burnDurationMinutes);
+      if (!Number.isFinite(n) || n < 30 || n > 295) throw new Error('burnDurationMinutes 必须在 30-295 分钟之间');
+      cleanPrewarm.burnDurationMinutes = Math.trunc(n);
+    }
+    if (Object.hasOwn(cp, 'bufferMinutes')) {
+      const n = Number(cp.bufferMinutes);
+      if (!Number.isFinite(n) || n < 1 || n > 30) throw new Error('bufferMinutes 必须在 1-30 分钟之间');
+      cleanPrewarm.bufferMinutes = Math.trunc(n);
+    }
+    if (Object.hasOwn(cp, 'weekdays')) {
+      if (!Array.isArray(cp.weekdays) || cp.weekdays.length === 0) throw new Error('weekdays 必须为非空数组');
+      const set = new Set();
+      for (const d of cp.weekdays) {
+        const n = Number(d);
+        if (!Number.isInteger(n) || n < 0 || n > 6) throw new Error('weekdays 元素必须为 0-6 的整数');
+        set.add(n);
+      }
+      cleanPrewarm.weekdays = [...set].sort((a, b) => a - b);
+    }
+    if (Object.hasOwn(cp, 'minWeeklyRemainingPercent')) {
+      const n = Number(cp.minWeeklyRemainingPercent);
+      if (!Number.isFinite(n) || n < 0 || n > 90) throw new Error('minWeeklyRemainingPercent 必须在 0-90 之间');
+      cleanPrewarm.minWeeklyRemainingPercent = Math.trunc(n);
+    }
+    clean.codexPrewarm = cleanPrewarm;
+  }
   if (Object.hasOwn(patch,'remoteBridge')) clean.remoteBridge = sanitizeBridgeConfig(patch.remoteBridge);
   return clean;
 }
@@ -291,6 +370,13 @@ function mergeSettings(base, rawPatch) {
     multiMachineSync: { ...base.multiMachineSync, ...(safePatch.multiMachineSync || {}) },
     privacyGuard: { ...base.privacyGuard, ...(safePatch.privacyGuard || {}) },
     antigravityProgressRule: { ...base.antigravityProgressRule, ...(safePatch.antigravityProgressRule || {}) },
+    codexPrewarm: {
+      ...base.codexPrewarm,
+      ...(safePatch.codexPrewarm || {}),
+      weekdays: Array.isArray(safePatch.codexPrewarm?.weekdays)
+        ? [...safePatch.codexPrewarm.weekdays]
+        : [...base.codexPrewarm.weekdays]
+    },
     overviewPosition: {
       ...base.overviewPosition,
       ...(safePatch.overviewPosition || {})

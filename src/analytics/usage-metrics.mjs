@@ -3,7 +3,7 @@
  * Mirrors the 4-metric semantics of CodexUsageBar / Codex++:
  * 1. Speed (tok/s): token-weighted decode speed over up to 10 recent successful requests
  *    (outputTokens / post-TTFT decode time), falling back to weighted e2e/turn throughput.
- * 2. TTFT (s): output-token-weighted first-token latency over up to 10 recent successful requests.
+ * 2. TTFT (s): mean of up to 10 recent Codex turns, output-token-weighted for other providers.
  * 3. Cache hit (%): input-token-weighted cache read ratio over the latest turn.
  * 4. Context usage (%): current context tokens / model context window.
  */
@@ -35,6 +35,8 @@ function isSuccessfulRequest(req) {
 function resolveDecodeWindowMs(req) {
   const streamingMs = req?.streamingMs == null ? Number.NaN : Number(req.streamingMs);
   if (Number.isFinite(streamingMs) && streamingMs > 0) return streamingMs;
+  // Codex measures TTFT per turn, not within this individual call's duration.
+  if (req.providerDriver === 'codex') return Number.NaN;
   const durationMs = req?.durationMs == null ? Number.NaN : Number(req.durationMs);
   const ttftMs = req?.ttftMs == null ? Number.NaN : Number(req.ttftMs);
   if (Number.isFinite(durationMs) && Number.isFinite(ttftMs) && ttftMs >= 0) {
@@ -70,8 +72,8 @@ export function computeDecodeSpeed(recentRequests = []) {
 }
 
 /**
- * First-token latency (TTFT in ms): output-token-weighted average across up to 10
- * most recent successful requests with measured `ttftMs >= 0`.
+ * First-token latency (TTFT in ms): use equal weights for Codex turns since the
+ * output of the first call does not represent the whole turn.
  * Expects `recentRequests` ordered newest-first.
  */
 export function computeWeightedTtftMs(recentRequests = []) {
@@ -85,8 +87,9 @@ export function computeWeightedTtftMs(recentRequests = []) {
     const out = Number(req.outputTokens) || 0;
     const ttftMs = req?.ttftMs == null ? Number.NaN : Number(req.ttftMs);
     if (!(out > 0) || !Number.isFinite(ttftMs) || ttftMs < 0) continue;
-    weightedMs += ttftMs * out;
-    tokens += out;
+    const weight = req.providerDriver === 'codex' ? 1 : out;
+    weightedMs += ttftMs * weight;
+    tokens += weight;
     samples += 1;
   }
   return {
@@ -110,7 +113,7 @@ export function computeCallTps(recentRequests = []) {
     if (!isSuccessfulRequest(req)) continue;
     const hasMeasuredCallTiming =
       (req.streamingMs != null && Number.isFinite(Number(req.streamingMs))) ||
-      (req.ttftMs != null && Number.isFinite(Number(req.ttftMs)));
+      (req.providerDriver !== 'codex' && req.ttftMs != null && Number.isFinite(Number(req.ttftMs)));
     if (!hasMeasuredCallTiming) continue;
     const out = Number(req.outputTokens) || 0;
     const durationMs = req.durationMs != null
@@ -625,7 +628,7 @@ export function summarizeSessionStats(chronologicalRequests = [], extra = {}) {
       reqModelMs = durationMs;
     } else if (validStreaming && streamingMs > 0) {
       reqModelMs = streamingMs;
-    } else if (validTtft && ttftMs > 0) {
+    } else if (r.providerDriver !== 'codex' && validTtft && ttftMs > 0) {
       reqModelMs = ttftMs;
     }
     if (reqModelMs != null && reqModelMs > 0 && reqModelMs < 3600000) {

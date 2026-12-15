@@ -77,6 +77,9 @@ export function resolvePaths(overrides = {}) {
     launcherBackupPath: join(pluginDataDir, 'launcher-backup.json'),
     privacyEnvBackupPath: join(pluginDataDir, 'privacy-env-backup.json'),
     antigravityRulesBackupPath: join(pluginDataDir, 'antigravity-rules-backup.json'),
+    codexPrewarmStatePath: join(pluginDataDir, 'codex-prewarm-state.json'),
+    codexPrewarmLockPath: join(pluginDataDir, 'codex-prewarm.lock'),
+    codexPrewarmEmptyDir: join(pluginDataDir, 'codex-prewarm-empty'),
     launcherVbsPath: join(pluginDataDir, 'launch-t3.vbs'),
     trayExePath: join(pluginDataDir, 'T3Tools.exe'),
     trayConfigPath: join(pluginDataDir, 'tray-config.json')

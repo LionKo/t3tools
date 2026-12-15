@@ -116,6 +116,10 @@ export function readProviderInstances(settingsPath) {
 export function createT3StateAdapter(paths) {
   let cachedIndexStamp = '';
   let cachedIndex = null;
+  let cachedSidebarStamp = '';
+  let cachedSidebarStatuses = null;
+  let cachedEnvIdStamp = '';
+  let cachedEnvId = '';
 
   let previousUndatedFailures = null;
   let sharedConn = null; // { db, fileKey, schemaVersionStmt, schemaVersion, tables, stmts, openedAtMs }
@@ -759,6 +763,220 @@ export function createT3StateAdapter(paths) {
     }
   }
 
+  function readLocalEnvironmentId() {
+    const envPath = paths?.environmentIdPath;
+    if (!envPath) return '';
+    let stamp = '';
+    try {
+      const s = statSync(envPath, { bigint: true });
+      stamp = `${s.dev}:${s.ino}:${s.mtimeNs}:${s.size}`;
+    } catch {
+      cachedEnvIdStamp = '';
+      cachedEnvId = '';
+      return '';
+    }
+    if (stamp && stamp === cachedEnvIdStamp) return cachedEnvId;
+    try {
+      cachedEnvId = readFileSync(envPath, 'utf8').trim();
+      cachedEnvIdStamp = stamp;
+      return cachedEnvId;
+    } catch {
+      cachedEnvIdStamp = '';
+      cachedEnvId = '';
+      return '';
+    }
+  }
+
+  /**
+   * Summarize sidebar-relevant statuses across all active (non-deleted, non-archived) threads:
+   * Priority:
+   *  1. needs-input   — pending approval / user_input runtime request (NEVER cleared by visiting)
+   *  2. running       — active/queued run (NEVER cleared by visiting)
+   *  3. unread-failed — latest run failed and completed after lastVisitedAt (not settled)
+   *  4. unread-done   — latest run completed after lastVisitedAt (not settled)
+   */
+  function readSidebarThreadStatuses() {
+    const environmentId = readLocalEnvironmentId();
+    const emptyResult = () => ({
+      environmentId,
+      threads: {},
+      counts: { needsInput: 0, running: 0, unreadFailed: 0, unreadDone: 0 }
+    });
+
+    const stamp = `${fileStamp(paths.stateDbPath)}|${environmentId}`;
+    if (cachedSidebarStatuses && cachedSidebarStamp === stamp) return cachedSidebarStatuses;
+
+    try {
+      const result = withReadOnlyConn(conn => {
+        const { db, tables } = conn;
+        if (!tables.has('orchestration_v2_projection_threads')) {
+          return emptyResult();
+        }
+
+        const pendingByThread = new Map();
+        const pendingStmt = prepareCached(conn, 'sidebarPendingReqs', 'orchestration_v2_projection_runtime_requests', `
+          SELECT thread_id, kind, created_at
+          FROM orchestration_v2_projection_runtime_requests
+          WHERE status = 'pending'
+          ORDER BY created_at DESC
+        `);
+        if (pendingStmt) {
+          for (const row of pendingStmt.all()) {
+            const tid = String(row.thread_id || '').trim();
+            if (!tid) continue;
+            const prev = pendingByThread.get(tid);
+            const createdAtMs = isoToMs(row.created_at);
+            if (!prev) {
+              pendingByThread.set(tid, {
+                count: 1,
+                kind: String(row.kind || 'approval'),
+                createdAtMs
+              });
+            } else {
+              prev.count += 1;
+              if (createdAtMs != null && (prev.createdAtMs == null || createdAtMs < prev.createdAtMs)) {
+                prev.createdAtMs = createdAtMs;
+              }
+            }
+          }
+        }
+
+        const activeRunByThread = new Map();
+        const latestRunByThread = new Map();
+        if (tables.has('orchestration_v2_projection_runs')) {
+          const activeRunsStmt = prepareCached(conn, 'sidebarActiveRuns', 'orchestration_v2_projection_runs', `
+            SELECT thread_id, status, requested_at
+            FROM orchestration_v2_projection_runs
+            WHERE status IN ('running', 'starting', 'waiting', 'queued')
+            ORDER BY ordinal DESC
+          `);
+          for (const row of activeRunsStmt.all()) {
+            const tid = String(row.thread_id || '').trim();
+            if (!tid) continue;
+            const status = String(row.status || 'running');
+            const prev = activeRunByThread.get(tid);
+            // Prefer actively running over queued if a thread has both
+            if (!prev || (prev.status === 'queued' && status !== 'queued')) {
+              activeRunByThread.set(tid, {
+                status,
+                startedAtMs: isoToMs(row.requested_at)
+              });
+            }
+          }
+
+          const latestRunsStmt = prepareCached(conn, 'sidebarLatestRuns', 'orchestration_v2_projection_runs', `
+            SELECT r.thread_id, r.status, r.requested_at, r.completed_at
+            FROM orchestration_v2_projection_runs r
+            JOIN (
+              SELECT thread_id, MAX(ordinal) AS max_ordinal
+              FROM orchestration_v2_projection_runs
+              GROUP BY thread_id
+            ) latest
+              ON latest.thread_id = r.thread_id AND latest.max_ordinal = r.ordinal
+          `);
+          for (const row of latestRunsStmt.all()) {
+            const tid = String(row.thread_id || '').trim();
+            if (!tid) continue;
+            latestRunByThread.set(tid, {
+              status: String(row.status || ''),
+              requestedAtMs: isoToMs(row.requested_at),
+              completedAtMs: isoToMs(row.completed_at)
+            });
+          }
+        }
+
+        const threadCols = getTableColumns(db, 'orchestration_v2_projection_threads');
+        const envCol = threadCols.has('environment_id') ? 'environment_id' : 'NULL';
+        const payloadCol = threadCols.has('payload_json') ? 'payload_json' : 'NULL';
+        const updatedCol = threadCols.has('updated_at') ? 'updated_at' : 'NULL';
+        const archivedFilter = threadCols.has('archived_at') ? ' AND archived_at IS NULL' : '';
+        const deletedFilter = threadCols.has('deleted_at') ? ' AND deleted_at IS NULL' : '';
+
+        const threadRows = db.prepare(`
+          SELECT ${envCol} AS environment_id, thread_id, ${updatedCol} AS updated_at, ${payloadCol} AS payload_json
+          FROM orchestration_v2_projection_threads
+          WHERE 1 = 1${deletedFilter}${archivedFilter}
+        `).all();
+
+        const threads = Object.create(null);
+        const counts = { needsInput: 0, running: 0, unreadFailed: 0, unreadDone: 0 };
+
+        for (const row of threadRows) {
+          const tid = String(row.thread_id || '').trim();
+          if (!tid || tid.startsWith('thread:subagent:')) continue;
+          const rowEnv = String(row.environment_id || environmentId || '').trim();
+
+          const pending = pendingByThread.get(tid);
+          const activeRun = activeRunByThread.get(tid);
+          if (pending) {
+            threads[tid] = {
+              state: 'needs-input',
+              kind: pending.kind || 'approval',
+              environmentId: rowEnv,
+              pendingCount: pending.count,
+              sinceMs: pending.createdAtMs || activeRun?.startedAtMs || null,
+              completedAtMs: null
+            };
+            counts.needsInput += 1;
+            continue;
+          }
+
+          if (activeRun) {
+            threads[tid] = {
+              state: 'running',
+              kind: activeRun.status || 'running',
+              environmentId: rowEnv,
+              sinceMs: activeRun.startedAtMs || null,
+              completedAtMs: null
+            };
+            counts.running += 1;
+            continue;
+          }
+
+          const latestRun = latestRunByThread.get(tid);
+          if (!latestRun || (latestRun.status !== 'completed' && latestRun.status !== 'failed')) {
+            continue;
+          }
+
+          const payload = parseJsonSafe(row.payload_json, {}) || {};
+          const completedAtMs = latestRun.completedAtMs || isoToMs(row.updated_at) || latestRun.requestedAtMs;
+          if (completedAtMs == null) continue;
+
+          const settledAtMs = isoToMs(payload.settledAt);
+          const isSettled = payload.settledOverride === 'settled' && (settledAtMs == null || settledAtMs >= completedAtMs);
+          if (isSettled) continue;
+
+          const lastVisitedAtMs = isoToMs(payload.lastVisitedAt);
+          const isUnread = lastVisitedAtMs == null || completedAtMs > lastVisitedAtMs;
+          if (!isUnread) continue;
+
+          const state = latestRun.status === 'failed' ? 'unread-failed' : 'unread-done';
+          threads[tid] = {
+            state,
+            kind: latestRun.status,
+            environmentId: rowEnv,
+            sinceMs: null,
+            completedAtMs
+          };
+          if (state === 'unread-failed') counts.unreadFailed += 1;
+          else counts.unreadDone += 1;
+        }
+
+        return { environmentId, threads, counts };
+      });
+
+      const resolved = result || emptyResult();
+      cachedSidebarStatuses = resolved;
+      cachedSidebarStamp = stamp;
+      return resolved;
+    } catch (err) {
+      if (cachedSidebarStatuses && isSqliteBusyError(err) && getDbIdentity(paths.stateDbPath)) {
+        return cachedSidebarStatuses;
+      }
+      return cachedSidebarStatuses || emptyResult();
+    }
+  }
+
   return {
     readFailedRuns(sinceMs) {
       return withReadOnlyConn(conn => {
@@ -787,6 +1005,7 @@ export function createT3StateAdapter(paths) {
     },
     readThreadIndex,
     readThreadExecution,
+    readSidebarThreadStatuses,
     readProviderInstances: () => readProviderInstances(paths.settingsPath),
     close: closeSharedDb
   };

@@ -20,6 +20,7 @@ import { createAppUpdater } from './app-updater.mjs';
 import { createPrivacyGuard } from './privacy-guard.mjs';
 import { createT3TypographyManager } from './t3-typography.mjs';
 import { createAntigravityRulesManager } from './antigravity-rules.mjs';
+import { createCodexPrewarmManager } from './codex-prewarm.mjs';
 import {
   inspectShortcuts,
   inspectShortcutsAsync,
@@ -143,6 +144,7 @@ export async function startDaemon({
   privacyGuardOptions = {},
   t3TypographyOptions = {},
   antigravityRulesOptions = {},
+  codexPrewarmOptions = {},
   deferInitialSync = false,
   onAutoExit = null,
   onShutdownRequest = null
@@ -183,6 +185,13 @@ export async function startDaemon({
     paths: ctx.paths,
     settings: ctx.settings,
     ...antigravityRulesOptions
+  });
+  const codexPrewarm = createCodexPrewarmManager({
+    paths: ctx.paths,
+    settings: ctx.settings,
+    quotaAdapter: ctx.quotaAdapter,
+    t3State: ctx.t3State,
+    ...codexPrewarmOptions
   });
   const cfg = ctx.settings.get();
   const port = Number.isInteger(portOverride) ? portOverride : (cfg.port || 17373);
@@ -702,21 +711,80 @@ export async function startDaemon({
     return activeRelaunchPromise;
   }
 
+  function mergeSidebarThreadStatuses(localStatuses, remoteByEnv) {
+    const base = localStatuses || {
+      environmentId: '',
+      threads: {},
+      counts: { needsInput: 0, running: 0, unreadFailed: 0, unreadDone: 0 }
+    };
+    const localEnv = String(base.environmentId || remoteBridge.localEnvironmentId() || '').trim();
+    const byEnvironment = Object.create(null);
+    if (localEnv) {
+      byEnvironment[localEnv] = {
+        environmentId: localEnv,
+        threads: base.threads || {}
+      };
+    }
+    const counts = {
+      needsInput: Number(base.counts?.needsInput || 0),
+      running: Number(base.counts?.running || 0),
+      unreadFailed: Number(base.counts?.unreadFailed || 0),
+      unreadDone: Number(base.counts?.unreadDone || 0)
+    };
+    for (const [envId, remote] of Object.entries(remoteByEnv || {})) {
+      if (!envId || envId === localEnv || !remote?.threads) continue;
+      byEnvironment[envId] = {
+        environmentId: envId,
+        threads: remote.threads
+      };
+      counts.needsInput += Number(remote.counts?.needsInput || 0);
+      counts.running += Number(remote.counts?.running || 0);
+      counts.unreadFailed += Number(remote.counts?.unreadFailed || 0);
+      counts.unreadDone += Number(remote.counts?.unreadDone || 0);
+    }
+    return {
+      environmentId: localEnv,
+      threads: base.threads || {},
+      byEnvironment,
+      counts
+    };
+  }
+
   async function resolveLiveTargetSnapshot({environmentId = '', threadId = '', allowFallback = true, cdp = false}) {
+    environmentId = String(environmentId || '').trim();
+    threadId = String(threadId || '').trim();
     if (cdp) activeTarget = {environmentId,threadId,updatedAtMs:Date.now()};
     else if (!threadId && !environmentId && allowFallback && activeTarget?.threadId && Date.now()-activeTarget.updatedAtMs <= ACTIVE_CDP_THREAD_TTL_MS) {
       ({environmentId,threadId} = activeTarget);
       allowFallback = false;
     }
+    const remoteSidebar = remoteBridge.getRemoteSidebarThreadStatuses?.() || {};
     const local = remoteBridge.localEnvironmentId();
     if (environmentId && environmentId !== local) {
-      if (local) return remoteBridge.fetchRemoteLive(environmentId,threadId);
+      if (local) {
+        const remoteLive = await remoteBridge.fetchRemoteLive(environmentId,threadId);
+        return {
+          ...remoteLive,
+          sidebarThreadStatuses: mergeSidebarThreadStatuses(remoteLive.sidebarThreadStatuses, remoteSidebar)
+        };
+      }
       const record = ctx.t3State.readThreadIndex().threadsById.get(threadId);
-      if (!isValidEnvironmentId(environmentId) || !record || record.hasEnvironmentIdColumn !== true || record.environmentId !== environmentId) return remoteBridge.fetchRemoteLive(environmentId,threadId,'localEnvUnknown');
+      if (!isValidEnvironmentId(environmentId) || !record || record.hasEnvironmentIdColumn !== true || record.environmentId !== environmentId) {
+        const remoteLive = await remoteBridge.fetchRemoteLive(environmentId,threadId,'localEnvUnknown');
+        return {
+          ...remoteLive,
+          sidebarThreadStatuses: mergeSidebarThreadStatuses(remoteLive.sidebarThreadStatuses, remoteSidebar)
+        };
+      }
       allowFallback = false;
     }
     const snapshot = ctx.engine.getLiveThreadSnapshot(threadId,{allowFallback});
-    return {...snapshot,target:{environmentId:environmentId || local,threadId:snapshot.thread?.threadId || threadId},remote:null};
+    return {
+      ...snapshot,
+      sidebarThreadStatuses: mergeSidebarThreadStatuses(snapshot.sidebarThreadStatuses, remoteSidebar),
+      target:{environmentId:environmentId || local,threadId:snapshot.thread?.threadId || threadId},
+      remote:null
+    };
   }
 
   function getDaemonStatus({ fresh = false } = {}) {
@@ -760,6 +828,7 @@ export async function startDaemon({
       privacyGuard: privacyGuard.getStatus({ cdpStatus, fresh, pendingApply: privacyApplyPending }),
       t3Typography: t3Typography.getStatus(),
       antigravityRules: antigravityRules.getStatus(),
+      codexPrewarm: codexPrewarm.getStatus(),
       multiMachineSync: ctx.folderSync.getStatus(now),
       todayUsage: ctx.engine.getTodayUsageSummary(now),
       sidebarUsage: ctx.engine.getSidebarUsageSummary(now, { preset: settings.sidebarUsageRange }),
@@ -877,6 +946,9 @@ export async function startDaemon({
         if (params?.antigravityProgressRule) {
           antigravityRules.applySettings(updated.antigravityProgressRule);
         }
+        if (params?.codexPrewarm && updated?.codexPrewarm?.enabled) {
+          codexPrewarm.tick().catch(() => {});
+        }
         if (Object.prototype.hasOwnProperty.call(params || {}, 'closeT3ToTray')) {
           await syncCloseGuardToCdp(true);
         }
@@ -903,6 +975,12 @@ export async function startDaemon({
         return antigravityRules.applyPatch(params || {});
       case 'resetAntigravityRules':
         return antigravityRules.resetToPreset({ force: Boolean(params?.force) });
+      case 'getCodexPrewarm':
+        return codexPrewarm.getStatus();
+      case 'applyCodexPrewarm':
+        return codexPrewarm.applyPatch(params || {});
+      case 'triggerCodexPrewarm':
+        return codexPrewarm.triggerNow({ force: params?.force !== false });
       case 'forceSync':
         await refreshSources();
         return { syncedAtMs: Date.now(), multiMachineSync: ctx.folderSync.getStatus() };
@@ -969,6 +1047,9 @@ export async function startDaemon({
       }
       if (patch?.antigravityProgressRule) {
         antigravityRules.applySettings(updated.antigravityProgressRule);
+      }
+      if (patch?.codexPrewarm && updated?.codexPrewarm?.enabled) {
+        codexPrewarm.tick().catch(() => {});
       }
       if (Object.prototype.hasOwnProperty.call(patch || {}, 'closeT3ToTray')) {
         await syncCloseGuardToCdp(true);
@@ -1091,6 +1172,7 @@ export async function startDaemon({
   }
   if (!stopped) {
     dashboard.start();
+    codexPrewarm.startScheduler();
     folderSyncTimer = setInterval(() => {
       if (stopped) return;
       antigravityRules.syncNewInstancesIfEnabled();
@@ -1147,6 +1229,7 @@ export async function startDaemon({
       watchdogTimer = null;
     }
     try { await privacyGuard.stopAndDrain(3000); } catch (err) { console.error('[daemon] privacyGuard drain failed', err); }
+    try { await codexPrewarm.stop(); } catch (err) { console.error('[daemon] codexPrewarm shutdown failed', err); }
     try { await cdpHost?.stop(); } catch (err) { console.error('[daemon] CDP shutdown failed', err); }
     await remoteBridge.stop();
     dashboard.close();
@@ -1196,6 +1279,7 @@ export async function startDaemon({
     privacyGuard,
     t3Typography,
     antigravityRules,
+    codexPrewarm,
     handleRpc,
     launchT3: runLaunchT3Async,
     getStatus: getDaemonStatus,

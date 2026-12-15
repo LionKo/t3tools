@@ -4523,7 +4523,7 @@ function renderTtftPopoverHtml(live) {
       toneColor = 'var(--pt-danger, #ef4444)';
     }
   } else if (isCodex) {
-    statusText = '整步耗时参考（无原生首字）';
+    statusText = '暂无首字数据';
   }
 
   const retryCount = Number(stats?.retryCount) || 0;
@@ -4553,7 +4553,7 @@ function renderTtftPopoverHtml(live) {
           </div>
           <span class="pt-cache-countdown" data-pt-ttft-primary="1">${esc(primaryMs != null ? fmtDuration(primaryMs) : '--')}</span>
         </div>
-        ${weightedTtftMs != null ? renderSessionStatsRowHtml('近 10 次加权', fmtDurationZh(weightedTtftMs), { title: '与状态栏一致，按输出 Token 加权计算', testId: 'ttft-weighted' }) : ''}
+        ${weightedTtftMs != null ? renderSessionStatsRowHtml(isCodex ? '近 10 轮均值' : '近 10 次加权', fmtDurationZh(weightedTtftMs), { title: isCodex ? '每轮完成后记录一次首字时间' : '与状态栏一致，按输出 Token 加权计算', testId: 'ttft-weighted' }) : ''}
         ${renderSessionStatsRowHtml('最近一次', fmtDurationZh(latestTtftMs), { testId: 'ttft-latest' })}
         ${renderSessionStatsRowHtml('会话均值', fmtDurationZh(avgTtftMs), { testId: 'ttft-avg' })}
         ${(ttftSamples >= 2 && stats?.p50TtftMs != null && stats?.p95TtftMs != null)
@@ -4608,8 +4608,8 @@ function renderTtftPopoverHtml(live) {
       </div>
       ${isCodex ? `
         <div class="pt-cache-drop-card tone-muted" data-pt-ttft-codex-note="1">
-          <span class="pt-cache-drop-title">Codex 暂不含原生首字计时</span>
-          <span class="pt-cache-drop-detail">本地 rollout 日志仅记录整步完成时间，暂无法拆分首字与流式阶段，以下展示整步响应耗时作为参考。</span>
+          <span class="pt-cache-drop-title">Codex 在每轮完成后更新首字时间</span>
+          <span class="pt-cache-drop-detail">以下整步耗时仅供参考。</span>
         </div>
       ` : ''}
       ${hasDur ? `
@@ -5059,9 +5059,9 @@ function renderComposerBarHtml(live, options = {}) {
 
   const ttftTip = !hasTtft
     ? (String(ctx?.providerDriver || '').toLowerCase() === 'codex'
-      ? renderUsageTipHtml('首字延迟', '无原生计时', '点击查看整步耗时参考')
+      ? renderUsageTipHtml('首字延迟', '暂无数据', '每轮完成后更新')
       : renderUsageTipHtml('首字延迟', '', '暂无首字数据 · 点击查看详情'))
-    : renderUsageTipHtml('首字延迟', '近 10 次', '请求到首字耗时 · 点击展开详情');
+    : renderUsageTipHtml('首字延迟', ctx?.providerDriver === 'codex' ? '近 10 轮均值' : '近 10 次', '请求到首字耗时 · 点击展开详情');
 
   const cacheRead = Number(ctx?.cacheReadTokens) || 0;
   const totalIn = cacheRead + (Number(ctx?.inputTokens) || 0);
@@ -7362,6 +7362,212 @@ function renderAntigravityRulesCardHtml(statusData = null, fallbackSettings = nu
   `;
 }
 
+function renderCodexPrewarmCardHtml(statusData = null, fallbackSettings = null, { openDetails = null } = {}) {
+  const fallbackCfg = fallbackSettings?.codexPrewarm || {};
+  const rawCfg = statusData?.codexPrewarm?.config || statusData?.settings?.codexPrewarm || fallbackCfg || {};
+  const st = statusData?.codexPrewarm || {};
+  const enabled = typeof st.enabled === 'boolean' ? st.enabled : Boolean(rawCfg.enabled);
+  const running = Boolean(st.running);
+  const cliDetected = st.cliDetected !== false;
+  const lastError = String(st.lastError || '');
+  const accountId = String(rawCfg.accountId || 'codex');
+  const workStart = String(rawCfg.workStart || '10:00');
+  const workEnd = String(rawCfg.workEnd || '20:00');
+  const burnDurationMinutes = Number.isFinite(Number(rawCfg.burnDurationMinutes)) ? Number(rawCfg.burnDurationMinutes) : 120;
+  const bufferMinutes = Number.isFinite(Number(rawCfg.bufferMinutes)) ? Number(rawCfg.bufferMinutes) : 5;
+  const adaptiveRearm = rawCfg.adaptiveRearm !== false;
+  const minWeeklyRemainingPercent = Number.isFinite(Number(rawCfg.minWeeklyRemainingPercent)) ? Number(rawCfg.minWeeklyRemainingPercent) : 10;
+  const weekdays = Array.isArray(rawCfg.weekdays) && rawCfg.weekdays.length ? rawCfg.weekdays : [1, 2, 3, 4, 5];
+  const anchors = Array.isArray(st.anchors) && st.anchors.length ? st.anchors : ['07:00', '12:05', '17:10'];
+  const availableAccounts = Array.isArray(st.availableAccounts) && st.availableAccounts.length
+    ? st.availableAccounts
+    : [accountId];
+  const decision = st.decision || {};
+  const quota = st.quota || {};
+  const history = Array.isArray(st.history) ? st.history : [];
+  const detailsOpen = isSettingsDetailOpen(openDetails, 'codex-prewarm-config');
+
+  const statusBadge = (() => {
+    if (running) return '<span class="pt-badge pt-badge-warn">预热执行中...</span>';
+    if (!enabled) return '<span class="pt-badge pt-badge-muted">未启用</span>';
+    if (!cliDetected) return '<span class="pt-badge pt-badge-danger">未找到 Codex CLI</span>';
+    if (lastError) return '<span class="pt-badge pt-badge-danger">最近预热异常</span>';
+    if (decision.reason === 'weekly_guard') return '<span class="pt-badge pt-badge-warn">周额度保护暂停</span>';
+    if (decision.reason === 'active_window' || decision.reason === 'active_window_local') return '<span class="pt-badge pt-badge-ok">5h 窗口活跃中</span>';
+    if (decision.reason === 'non_workday') return '<span class="pt-badge pt-badge-muted">非工作日休眠</span>';
+    return '<span class="pt-badge pt-badge-ok">自动监控中</span>';
+  })();
+
+  const fmtLocalShort = ms => {
+    if (!Number.isFinite(Number(ms)) || Number(ms) <= 0) return '--';
+    const d = new Date(Number(ms));
+    const now = new Date();
+    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    return sameDay ? hhmm : `${d.getMonth() + 1}/${d.getDate()} ${hhmm}`;
+  };
+
+  const summaryLine = (() => {
+    if (!enabled) {
+      return `按 ${workStart}~${workEnd} 办公与 ${Number((burnDurationMinutes / 60).toFixed(1))}h 打满节奏，自动在 ${anchors.join(' / ')} 以极简 Token（--ephemeral --ignore-user-config）预热主账号 ${accountId} 的 5h 窗口，减少午后等待。`;
+    }
+    if (!cliDetected) {
+      return '未在本机 PATH 或 npm 全局目录检测到 codex CLI，请确认已安装 @openai/codex。';
+    }
+    const parts = [`账号 ${accountId}`, `锚点 ${anchors.join(' · ')}`];
+    if (quota.session) {
+      const resetPart = quota.session.resetsAtMs && quota.session.resetsAtMs > Date.now()
+        ? `（${fmtLocalShort(quota.session.resetsAtMs)} 重置）`
+        : '（空闲/已重置）';
+      parts.push(`5h 剩余 ${quota.session.remainingPercent ?? '--'}%${resetPart}`);
+    }
+    if (quota.weekly) {
+      parts.push(`7d 剩余 ${quota.weekly.remainingPercent ?? '--'}%`);
+    }
+    if (decision.nextScheduledAtMs) {
+      parts.push(`下次检查 ${fmtLocalShort(decision.nextScheduledAtMs)}`);
+    }
+    if (lastError) {
+      parts.push(`最近错误：${lastError}`);
+    }
+    return parts.join(' · ');
+  })();
+
+  const reasonLabels = {
+    scheduled_anchor: '定时锚点',
+    prework_catchup: '早间补开',
+    adaptive_rearm: '重置后自适应续开',
+    manual: '手动测试'
+  };
+
+  const dayItems = [
+    [1, '一'], [2, '二'], [3, '三'], [4, '四'], [5, '五'], [6, '六'], [0, '日']
+  ];
+
+  const burnOptions = [
+    [60, '1 小时'],
+    [90, '1.5 小时'],
+    [120, '2 小时（默认）'],
+    [150, '2.5 小时'],
+    [180, '3 小时'],
+    [240, '4 小时']
+  ];
+  const hasCurrentBurnOption = burnOptions.some(([v]) => v === burnDurationMinutes);
+  const weeklyGuardOptions = [
+    [0, '不限制 (0%)'],
+    [5, '低于 5% 暂停'],
+    [10, '低于 10% 暂停（默认）'],
+    [15, '低于 15% 暂停'],
+    [20, '低于 20% 暂停']
+  ];
+
+  const historyHtml = history.length
+    ? history.map(item => {
+        const badge = item.ok
+          ? `<span class="pt-badge pt-badge-ok">成功 · ${esc(fmtTokens(item.totalTokens || 0))} tok</span>`
+          : '<span class="pt-badge pt-badge-danger">失败</span>';
+        const reasonText = reasonLabels[item.reason] || item.reason || '预热';
+        const errPart = item.error ? `<div class="pt-muted" style="font-size:11px;color:var(--pt-danger,#ef4444);margin-top:2px;">${esc(item.error)}</div>` : '';
+        return `
+          <div style="padding:5px 0;border-top:1px solid var(--pt-border,rgba(255,255,255,0.08));">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span class="pt-mono" style="font-size:11px;">${esc(fmtLocalShort(item.atMs))} · ${esc(reasonText)} · ${esc(item.accountId || accountId)}</span>
+              ${badge}
+            </div>
+            ${errPart}
+          </div>
+        `;
+      }).join('')
+    : '<div class="pt-muted" style="font-size:11px;margin-top:4px;">暂无预热记录</div>';
+
+  return `
+    <div class="settings-group-title">Codex 5h 窗口预热</div>
+    <div class="pt-card" data-pt-codex-prewarm-card="1">
+      <div class="setting-row" style="align-items:flex-start;">
+        <div style="min-width:0;flex:1;">
+          <div class="setting-label">启用 5h 窗口自动预热 ${statusBadge}</div>
+          <div class="setting-desc">${esc(summaryLine)}</div>
+          ${enabled ? `
+            <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="pt-btn pt-btn-accent" data-pt-action="trigger-codex-prewarm"${running || !cliDetected ? ' disabled' : ''}>${running ? '预热中...' : '立即预热测试'}</button>
+              <span class="pt-muted" style="font-size:11px;">${esc(decision.reasonLabel || '')}</span>
+            </div>
+          ` : ''}
+        </div>
+        <label class="pt-switch">
+          <input type="checkbox" data-codex-prewarm-setting="enabled" ${enabled ? 'checked' : ''} />
+          <span class="pt-switch-track"></span>
+        </label>
+      </div>
+      ${enabled ? `
+        <div class="setting-row">
+          <div style="min-width:0;flex:1;">
+            <div class="setting-label">窗口重置后空闲自动补开（自适应）</div>
+            <div class="setting-desc">若当天 5h 重置点偏移，在办公时段内重置 2 分钟后若仍空闲则自动续开下一窗口</div>
+          </div>
+          <label class="pt-switch">
+            <input type="checkbox" data-codex-prewarm-setting="adaptiveRearm" ${adaptiveRearm ? 'checked' : ''} />
+            <span class="pt-switch-track"></span>
+          </label>
+        </div>
+        <details class="pt-settings-details" data-pt-details-key="codex-prewarm-config"${detailsOpen ? ' open' : ''}>
+          <summary>节律参数与最近记录 · ${esc(workStart)}~${esc(workEnd)} · ${esc(anchors.join(' / '))}</summary>
+          <div class="pt-settings-details-body">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:8px;">
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:11px;">
+                <span class="pt-muted">上班时间</span>
+                <input type="time" class="pt-input" data-codex-prewarm-input="workStart" value="${esc(workStart)}" />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:11px;">
+                <span class="pt-muted">下班时间</span>
+                <input type="time" class="pt-input" data-codex-prewarm-input="workEnd" value="${esc(workEnd)}" />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:11px;">
+                <span class="pt-muted">预计打满 5h 耗时</span>
+                <select class="pt-select" data-codex-prewarm-input="burnDurationMinutes">
+                  ${hasCurrentBurnOption ? '' : `<option value="${burnDurationMinutes}" selected>${Number((burnDurationMinutes / 60).toFixed(1))} 小时</option>`}
+                  ${burnOptions.map(([val, lbl]) => `<option value="${val}"${burnDurationMinutes === val ? ' selected' : ''}>${lbl}</option>`).join('')}
+                </select>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:11px;">
+                <span class="pt-muted">目标 Codex 账号</span>
+                <select class="pt-select" data-codex-prewarm-input="accountId">
+                  ${availableAccounts.map(id => `<option value="${esc(id)}"${accountId === id ? ' selected' : ''}>${esc(id)}</option>`).join('')}
+                </select>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:11px;">
+                <span class="pt-muted">7d 周额度保护</span>
+                <select class="pt-select" data-codex-prewarm-input="minWeeklyRemainingPercent">
+                  ${weeklyGuardOptions.map(([val, lbl]) => `<option value="${val}"${minWeeklyRemainingPercent === val ? ' selected' : ''}>${lbl}</option>`).join('')}
+                </select>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:11px;">
+                <span class="pt-muted">周期缓冲（分钟）</span>
+                <input type="number" class="pt-input" data-codex-prewarm-input="bufferMinutes" min="1" max="30" step="1" value="${bufferMinutes}" />
+              </label>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;font-size:11.5px;">
+              <span class="pt-muted">生效日期：</span>
+              ${dayItems.map(([d, label]) => `
+                <label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;">
+                  <input type="checkbox" data-codex-prewarm-weekday="${d}" ${weekdays.includes(d) ? 'checked' : ''} />
+                  <span>周${label}</span>
+                </label>
+              `).join('')}
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+              <button type="button" class="pt-btn pt-btn-accent" data-pt-action="save-codex-prewarm-config">保存预热参数</button>
+              <span class="pt-muted" style="font-size:11px;">仅对主账号 ${esc(accountId)} 生效，使用 --ephemeral 不留会话记录</span>
+            </div>
+            <div><strong>最近预热记录：</strong></div>
+            ${historyHtml}
+          </div>
+        </details>
+      ` : ''}
+    </div>
+  `;
+}
+
 function renderPrivacyGuardCardHtml(statusData = null, fallbackSettings = null, { embedded = false, openDetails = null } = {}) {
   const cfg = statusData?.settings?.privacyGuard || fallbackSettings?.privacyGuard || {};
   const st = statusData?.privacyGuard || {};
@@ -8292,6 +8498,16 @@ function renderSettingsViewHtml(statusData = null, fallbackSettings = null, {
           </div>
           <div class="setting-row">
             <div>
+              <div class="setting-label">左侧栏会话状态高亮</div>
+              <div class="setting-desc">醒目标注待确认/审批、运行中、失败未看与已完成待查看会话（待确认处理前保持高亮）</div>
+            </div>
+            <label class="pt-switch">
+              <input type="checkbox" data-pt-setting="highlightSidebarStatus" ${cfg.highlightSidebarStatus !== false ? 'checked' : ''} />
+              <span class="pt-switch-track"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <div>
               <div class="setting-label">左下角用量统计时间</div>
               <div class="setting-desc">侧边栏左下角展示的 tokens 与费用统计周期</div>
             </div>
@@ -8308,6 +8524,7 @@ function renderSettingsViewHtml(statusData = null, fallbackSettings = null, {
         </div>
         <div id="settings-t3-typography-slot" class="pt-settings-slot">${renderT3TypographyCardHtml(statusData, { embedded, openDetails })}</div>
         <div id="settings-antigravity-rules-slot" class="pt-settings-slot">${renderAntigravityRulesCardHtml(statusData, fallbackSettings, { openDetails })}</div>
+        <div id="settings-codex-prewarm-slot" class="pt-settings-slot">${renderCodexPrewarmCardHtml(statusData, fallbackSettings, { openDetails })}</div>
         ${desktopTrayCardHtml}
       </div>
 

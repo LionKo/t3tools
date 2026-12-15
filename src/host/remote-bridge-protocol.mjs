@@ -340,3 +340,57 @@ export function validateRemoteLivePayload(raw, { expectedEnvironmentId, expected
     throw new Error('incompatible');
   }
 }
+
+const VALID_SIDEBAR_STATES = new Set(['needs-input', 'running', 'unread-failed', 'unread-done']);
+
+export function buildSanitizedRemoteSidebarStatusesPayload(raw, { environmentId }) {
+  requireValid(isValidEnvironmentId(environmentId));
+  const rawThreads = raw?.threads && typeof raw.threads === 'object' && !Array.isArray(raw.threads) ? raw.threads : {};
+  const threads = Object.create(null);
+  const counts = { needsInput: 0, running: 0, unreadFailed: 0, unreadDone: 0 };
+  let added = 0;
+  for (const [tid, entry] of Object.entries(rawThreads)) {
+    if (added >= 256) break;
+    if (!isValidThreadId(tid) || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const state = typeof entry.state === 'string' ? entry.state : '';
+    if (!VALID_SIDEBAR_STATES.has(state)) continue;
+    const kind = typeof entry.kind === 'string'
+      ? entry.kind.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 48)
+      : '';
+    const clean = {
+      state,
+      kind,
+      environmentId,
+      sinceMs: Number.isFinite(entry.sinceMs) ? entry.sinceMs : null,
+      completedAtMs: Number.isFinite(entry.completedAtMs) ? entry.completedAtMs : null
+    };
+    if (state === 'needs-input' && Number.isInteger(entry.pendingCount) && entry.pendingCount > 0) {
+      clean.pendingCount = Math.min(99, entry.pendingCount);
+    }
+    threads[tid] = clean;
+    added += 1;
+    if (state === 'needs-input') counts.needsInput += 1;
+    else if (state === 'running') counts.running += 1;
+    else if (state === 'unread-failed') counts.unreadFailed += 1;
+    else if (state === 'unread-done') counts.unreadDone += 1;
+  }
+  return {
+    protocolVersion: 1,
+    environmentId,
+    threads,
+    counts
+  };
+}
+
+export function validateRemoteSidebarStatusesPayload(raw, { expectedEnvironmentId }) {
+  if (raw?.protocolVersion !== 1) throw new Error('incompatible');
+  if (raw.environmentId !== expectedEnvironmentId) throw new Error('identityMismatch');
+  if (!raw.threads || typeof raw.threads !== 'object' || Array.isArray(raw.threads)) {
+    throw new Error('incompatible');
+  }
+  try {
+    return buildSanitizedRemoteSidebarStatusesPayload(raw, { environmentId: expectedEnvironmentId });
+  } catch {
+    throw new Error('incompatible');
+  }
+}

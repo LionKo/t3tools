@@ -950,6 +950,9 @@
   let lastSidebarUsage = null;
   let lastRuntimeUpdates = null;
   let lastAppUpdate = null;
+  let lastSidebarThreadStatuses = null;
+  const seenSidebarCompletedAt = new Map();
+  let sidebarStatusStyleEl = null;
   let dismissedRuntimeUpdateSig = '';
   let dismissedAppUpdateVer = '';
   try { dismissedRuntimeUpdateSig = localStorage.getItem('t3tools.dismissedRuntimeUpdateSig') || ''; } catch {}
@@ -1423,6 +1426,365 @@
     }
   }
 
+  const SIDEBAR_STATUS_STYLE_ID = 't3tools-sidebar-status-style';
+  const SIDEBAR_STATUS_STYLE_CSS = `
+    @keyframes t3tools-row-needs-input {
+      0%, 100% {
+        box-shadow: inset 4px 0 0 #f59e0b, inset 0 0 0 1px rgba(245, 158, 11, 0.48);
+      }
+      50% {
+        box-shadow: inset 4px 0 0 #fbbf24, inset 0 0 0 1px rgba(251, 191, 36, 0.78);
+      }
+    }
+    @keyframes t3tools-row-needs-input-light {
+      0%, 100% {
+        box-shadow: inset 4px 0 0 #d97706, inset 0 0 0 1px rgba(217, 119, 6, 0.42);
+      }
+      50% {
+        box-shadow: inset 4px 0 0 #f59e0b, inset 0 0 0 1px rgba(217, 119, 6, 0.7);
+      }
+    }
+    @keyframes t3tools-row-running {
+      0%, 100% {
+        box-shadow: inset 3.5px 0 0 #38bdf8, inset 0 0 0 1px rgba(56, 189, 248, 0.32);
+      }
+      50% {
+        box-shadow: inset 3.5px 0 0 #7dd3fc, inset 0 0 0 1px rgba(125, 211, 252, 0.56);
+      }
+    }
+    @keyframes t3tools-row-running-light {
+      0%, 100% {
+        box-shadow: inset 3.5px 0 0 #2563eb, inset 0 0 0 1px rgba(37, 99, 235, 0.3);
+      }
+      50% {
+        box-shadow: inset 3.5px 0 0 #3b82f6, inset 0 0 0 1px rgba(37, 99, 235, 0.54);
+      }
+    }
+    [data-t3tools-row-state] {
+      position: relative !important;
+      border-radius: 7px !important;
+      transition: background-color 180ms ease !important;
+    }
+    [data-t3tools-row-state]::before {
+      content: "" !important;
+      position: absolute !important;
+      inset: 0 !important;
+      z-index: 3 !important;
+      pointer-events: none !important;
+      border-radius: inherit !important;
+      transition: box-shadow 180ms ease !important;
+    }
+    [data-t3tools-row-state] > a,
+    [data-t3tools-row-state] > button,
+    [data-t3tools-row-state] > [role="button"],
+    [data-t3tools-row-state] [aria-current="page"],
+    [data-t3tools-row-state] [data-active="true"],
+    [data-t3tools-row-state] [data-selected="true"] {
+      background-color: transparent !important;
+    }
+    [data-t3tools-row-state="needs-input"] {
+      background-color: rgba(245, 158, 11, 0.16) !important;
+    }
+    [data-t3tools-row-state="needs-input"]:is([aria-current="page"], [data-active="true"], [data-selected="true"], :has([aria-current="page"], [data-active="true"], [data-selected="true"])) {
+      background-color: rgba(245, 158, 11, 0.24) !important;
+    }
+    [data-t3tools-row-state="needs-input"]::before {
+      box-shadow: inset 4px 0 0 #f59e0b, inset 0 0 0 1px rgba(245, 158, 11, 0.48) !important;
+      animation: t3tools-row-needs-input 2.1s ease-in-out infinite !important;
+    }
+    [data-t3tools-row-state="running"] {
+      background-color: rgba(56, 189, 248, 0.12) !important;
+    }
+    [data-t3tools-row-state="running"]:is([aria-current="page"], [data-active="true"], [data-selected="true"], :has([aria-current="page"], [data-active="true"], [data-selected="true"])) {
+      background-color: rgba(56, 189, 248, 0.20) !important;
+    }
+    [data-t3tools-row-state="running"]::before {
+      box-shadow: inset 3.5px 0 0 #38bdf8, inset 0 0 0 1px rgba(56, 189, 248, 0.32) !important;
+      animation: t3tools-row-running 2.4s ease-in-out infinite !important;
+    }
+    [data-t3tools-row-state="unread-failed"] {
+      background-color: rgba(248, 113, 113, 0.14) !important;
+    }
+    [data-t3tools-row-state="unread-failed"]::before {
+      box-shadow: inset 3.5px 0 0 #f87171, inset 0 0 0 1px rgba(248, 113, 113, 0.38) !important;
+    }
+    [data-t3tools-row-state="unread-done"] {
+      background-color: rgba(34, 197, 94, 0.13) !important;
+    }
+    [data-t3tools-row-state="unread-done"]::before {
+      box-shadow: inset 3.5px 0 0 #22c55e, inset 0 0 0 1px rgba(34, 197, 94, 0.36) !important;
+    }
+    :root:not(.dark) [data-t3tools-row-state="needs-input"] {
+      background-color: rgba(245, 158, 11, 0.14) !important;
+    }
+    :root:not(.dark) [data-t3tools-row-state="needs-input"]:is([aria-current="page"], [data-active="true"], [data-selected="true"], :has([aria-current="page"], [data-active="true"], [data-selected="true"])) {
+      background-color: rgba(245, 158, 11, 0.22) !important;
+    }
+    :root:not(.dark) [data-t3tools-row-state="needs-input"]::before {
+      box-shadow: inset 4px 0 0 #d97706, inset 0 0 0 1px rgba(217, 119, 6, 0.42) !important;
+      animation: t3tools-row-needs-input-light 2.1s ease-in-out infinite !important;
+    }
+    :root:not(.dark) [data-t3tools-row-state="running"] {
+      background-color: rgba(37, 99, 235, 0.10) !important;
+    }
+    :root:not(.dark) [data-t3tools-row-state="running"]:is([aria-current="page"], [data-active="true"], [data-selected="true"], :has([aria-current="page"], [data-active="true"], [data-selected="true"])) {
+      background-color: rgba(37, 99, 235, 0.17) !important;
+    }
+    :root:not(.dark) [data-t3tools-row-state="running"]::before {
+      box-shadow: inset 3.5px 0 0 #2563eb, inset 0 0 0 1px rgba(37, 99, 235, 0.3) !important;
+      animation: t3tools-row-running-light 2.4s ease-in-out infinite !important;
+    }
+    :root:not(.dark) [data-t3tools-row-state="unread-failed"] {
+      background-color: rgba(220, 38, 38, 0.10) !important;
+    }
+    :root:not(.dark) [data-t3tools-row-state="unread-failed"]::before {
+      box-shadow: inset 3.5px 0 0 #dc2626, inset 0 0 0 1px rgba(220, 38, 38, 0.34) !important;
+    }
+    :root:not(.dark) [data-t3tools-row-state="unread-done"] {
+      background-color: rgba(22, 163, 74, 0.11) !important;
+    }
+    :root:not(.dark) [data-t3tools-row-state="unread-done"]::before {
+      box-shadow: inset 3.5px 0 0 #16a34a, inset 0 0 0 1px rgba(22, 163, 74, 0.34) !important;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      [data-t3tools-row-state="needs-input"]::before,
+      [data-t3tools-row-state="running"]::before {
+        animation: none !important;
+      }
+    }
+  `;
+
+  function isWindowFocusedForRead() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
+    if (typeof document !== 'undefined' && typeof document.hasFocus === 'function') {
+      try { return Boolean(document.hasFocus()); } catch {}
+    }
+    return true;
+  }
+
+  function ensureSidebarStatusStyle() {
+    if (sidebarStatusStyleEl && sidebarStatusStyleEl.isConnected) {
+      if (sidebarStatusStyleEl.textContent !== SIDEBAR_STATUS_STYLE_CSS) {
+        sidebarStatusStyleEl.textContent = SIDEBAR_STATUS_STYLE_CSS;
+      }
+      return sidebarStatusStyleEl;
+    }
+    try {
+      const existing = typeof document.getElementById === 'function'
+        ? document.getElementById(SIDEBAR_STATUS_STYLE_ID)
+        : document.querySelector?.(`#${SIDEBAR_STATUS_STYLE_ID}`);
+      if (existing) {
+        if (existing.textContent !== SIDEBAR_STATUS_STYLE_CSS) {
+          existing.textContent = SIDEBAR_STATUS_STYLE_CSS;
+        }
+        sidebarStatusStyleEl = existing;
+        return existing;
+      }
+    } catch {}
+    const host = document.head || document.body || document.documentElement;
+    if (!host || typeof host.appendChild !== 'function' || typeof document.createElement !== 'function') return null;
+    const style = document.createElement('style');
+    style.id = SIDEBAR_STATUS_STYLE_ID;
+    style.setAttribute?.('data-t3tools', '1');
+    style.textContent = SIDEBAR_STATUS_STYLE_CSS;
+    host.appendChild(style);
+    sidebarStatusStyleEl = style;
+    return style;
+  }
+
+  function removeSidebarRowAttrs(el) {
+    if (!el) return;
+    if (typeof el.removeAttribute === 'function') {
+      if (el.getAttribute?.('data-t3tools-row-state') !== null) el.removeAttribute('data-t3tools-row-state');
+      if (el.getAttribute?.('data-t3tools-row-badge') !== null) el.removeAttribute('data-t3tools-row-badge');
+    } else if (el.attrs) {
+      delete el.attrs['data-t3tools-row-state'];
+      delete el.attrs['data-t3tools-row-badge'];
+    }
+  }
+
+  function collectSidebarThreadItems() {
+    const found = new Set();
+    const selList = Array.isArray(selectors.anchors?.threadItem) && selectors.anchors.threadItem.length
+      ? selectors.anchors.threadItem
+      : ['[data-thread-item]', '[data-thread-id]'];
+    const outerSidebar = document.querySelector?.('[data-slot="sidebar"]') || findAnchor('sidebar');
+    const scopes = outerSidebar ? [outerSidebar] : [document];
+    for (const scope of scopes) {
+      if (!scope || typeof scope.querySelectorAll !== 'function') continue;
+      for (const sel of selList) {
+        try {
+          for (const el of scope.querySelectorAll(sel) || []) {
+            if (el) found.add(el);
+          }
+        } catch {}
+      }
+    }
+    if (found.size === 0 && outerSidebar && typeof document.querySelectorAll === 'function') {
+      for (const sel of selList) {
+        try {
+          for (const el of document.querySelectorAll(sel) || []) {
+            if (el) found.add(el);
+          }
+        } catch {}
+      }
+    }
+    return [...found];
+  }
+
+  function parseSidebarRowTarget(el) {
+    if (!el || typeof el.getAttribute !== 'function') return { environmentId: '', threadId: '' };
+    const itemParsed = parseTargetAttrCandidate(el.getAttribute('data-thread-item'));
+    const idParsed = parseTargetAttrCandidate(el.getAttribute('data-thread-id'));
+    let hrefParsed = { environmentId: '', threadId: '' };
+    if (!idParsed.threadId && !itemParsed.threadId) {
+      const link = el.tagName === 'A' ? el : (el.querySelector?.('a[href]') || el.closest?.('a[href]'));
+      const href = link?.getAttribute?.('href') || '';
+      if (href) {
+        try {
+          const cleanHref = href.startsWith('#') ? href.slice(1) : href;
+          const u = new URL(cleanHref, 'http://localhost');
+          hrefParsed = matchRouteTarget(u.pathname, u.search);
+        } catch {}
+      }
+    }
+    const environmentId = itemParsed.environmentId || idParsed.environmentId || hrefParsed.environmentId || '';
+    const threadId = idParsed.threadId || itemParsed.threadId || hrefParsed.threadId || '';
+    return { environmentId, threadId };
+  }
+
+  function sidebarSeenKey(environmentId, threadId) {
+    return `${String(environmentId || '').trim()}:${String(threadId || '').trim()}`;
+  }
+
+  function recordSeenSidebarThread(environmentId, threadId, completedAtMs) {
+    if (!threadId || !Number.isFinite(completedAtMs) || completedAtMs <= 0) return;
+    const key = sidebarSeenKey(environmentId, threadId);
+    const prev = seenSidebarCompletedAt.get(key) || 0;
+    if (completedAtMs > prev) {
+      seenSidebarCompletedAt.set(key, completedAtMs);
+      if (seenSidebarCompletedAt.size > 400) {
+        const oldestKey = seenSidebarCompletedAt.keys().next().value;
+        if (oldestKey) seenSidebarCompletedAt.delete(oldestKey);
+      }
+    }
+  }
+
+  function lookupSidebarThreadStatus(statuses, environmentId, threadId) {
+    if (!statuses || !threadId) return null;
+    const reqEnv = String(environmentId || '').trim();
+    const localEnv = String(statuses.environmentId || '').trim();
+    if (reqEnv && statuses.byEnvironment && Object.prototype.hasOwnProperty.call(statuses.byEnvironment, reqEnv)) {
+      const bucket = statuses.byEnvironment[reqEnv];
+      const entry = bucket?.threads?.[threadId];
+      return entry ? { entry, expectedEnv: reqEnv } : null;
+    }
+    if (!reqEnv || !localEnv || reqEnv === localEnv) {
+      const entry = statuses.threads?.[threadId];
+      if (!entry) return null;
+      const expectedEnv = String(entry.environmentId || localEnv || '').trim();
+      if (reqEnv && expectedEnv && reqEnv !== expectedEnv) return null;
+      return { entry, expectedEnv };
+    }
+    return null;
+  }
+
+  function clearSidebarThreadHighlights() {
+    for (const el of collectSidebarThreadItems()) {
+      removeSidebarRowAttrs(el);
+    }
+    if (typeof document.querySelectorAll === 'function') {
+      try {
+        for (const el of document.querySelectorAll('[data-t3tools-row-state]') || []) {
+          removeSidebarRowAttrs(el);
+        }
+      } catch {}
+    }
+    try { sidebarStatusStyleEl?.remove?.(); } catch {}
+    sidebarStatusStyleEl = null;
+  }
+
+  function resolveSidebarRowDisplay(parsed, statuses, currentTarget, focused) {
+    const tid = parsed?.threadId;
+    if (!tid) return null;
+    const matched = lookupSidebarThreadStatus(statuses, parsed.environmentId, tid);
+    if (!matched || !matched.entry?.state) return null;
+    const { entry, expectedEnv } = matched;
+
+    // Pending approval / user input NEVER reverts to normal styling until resolved!
+    if (entry.state === 'needs-input') {
+      return { state: 'needs-input' };
+    }
+    if (entry.state === 'running') {
+      return { state: 'running' };
+    }
+    if (entry.state === 'unread-failed' || entry.state === 'unread-done') {
+      const completedAtMs = Number(entry.completedAtMs || 0);
+      const isViewingThisThread = Boolean(
+        focused &&
+        currentTarget?.threadId === tid &&
+        (!currentTarget.environmentId || !expectedEnv || currentTarget.environmentId === expectedEnv)
+      );
+      if (isViewingThisThread) {
+        recordSeenSidebarThread(expectedEnv, tid, completedAtMs);
+        return null;
+      }
+      const seenKey = sidebarSeenKey(expectedEnv, tid);
+      if (completedAtMs > 0 && (seenSidebarCompletedAt.get(seenKey) || 0) >= completedAtMs) {
+        return null;
+      }
+      return { state: entry.state };
+    }
+    return null;
+  }
+
+  function syncSidebarThreadHighlights() {
+    const cfg = lastSettings || lastLive?.settings || {};
+    if (disposed || cfg.enabled === false || cfg.highlightSidebarStatus === false || transportState === 'disconnected') {
+      clearSidebarThreadHighlights();
+      return;
+    }
+    const statuses = lastSidebarThreadStatuses;
+    if (!statuses || (!statuses.threads && !statuses.byEnvironment)) {
+      clearSidebarThreadHighlights();
+      return;
+    }
+
+    const currentTarget = detectActiveTarget();
+    const focused = isWindowFocusedForRead();
+    // Mark active unread-done/unread-failed thread as seen immediately on view (never needs-input/running)
+    if (focused && currentTarget.threadId) {
+      const matched = lookupSidebarThreadStatus(statuses, currentTarget.environmentId, currentTarget.threadId);
+      if (
+        matched?.entry &&
+        (matched.entry.state === 'unread-done' || matched.entry.state === 'unread-failed')
+      ) {
+        recordSeenSidebarThread(matched.expectedEnv, currentTarget.threadId, Number(matched.entry.completedAtMs || 0));
+      }
+    }
+
+    const rows = collectSidebarThreadItems();
+    let highlightedCount = 0;
+    for (const el of rows) {
+      const parsed = parseSidebarRowTarget(el);
+      const display = resolveSidebarRowDisplay(parsed, statuses, currentTarget, focused);
+      if (display) {
+        highlightedCount += 1;
+        if (el.getAttribute?.('data-t3tools-row-state') !== display.state) {
+          el.setAttribute?.('data-t3tools-row-state', display.state);
+        }
+        if (el.getAttribute?.('data-t3tools-row-badge') !== null) {
+          el.removeAttribute?.('data-t3tools-row-badge');
+        }
+      } else {
+        removeSidebarRowAttrs(el);
+      }
+    }
+    if (highlightedCount > 0) {
+      ensureSidebarStatusStyle();
+    }
+  }
+
   function renderSidebarWidget() {
     if (!sidebarMount) return;
     const cfg = lastSettings || lastLive?.settings || {};
@@ -1863,6 +2225,7 @@
       forceReposition: forcePopoverReposition
     });
     renderSidebarWidget();
+    syncSidebarThreadHighlights();
     if (overviewMount) {
       reconcileOverviewLayout({ allowRender: false });
       const docked = overviewPlacementMode === 'docked';
@@ -3217,6 +3580,68 @@
         }
         return;
       }
+      if (action === 'save-codex-prewarm-config') {
+        const card = overlayMount?.contentEl?.querySelector('[data-pt-codex-prewarm-card]');
+        if (!card) return;
+        const workStart = String(card.querySelector('[data-codex-prewarm-input="workStart"]')?.value || '10:00').trim();
+        const workEnd = String(card.querySelector('[data-codex-prewarm-input="workEnd"]')?.value || '20:00').trim();
+        const burnDurationMinutes = Number(card.querySelector('[data-codex-prewarm-input="burnDurationMinutes"]')?.value || 120);
+        const bufferMinutes = Number(card.querySelector('[data-codex-prewarm-input="bufferMinutes"]')?.value || 5);
+        const accountId = String(card.querySelector('[data-codex-prewarm-input="accountId"]')?.value || 'codex').trim();
+        const minWeeklyRemainingPercent = Number(card.querySelector('[data-codex-prewarm-input="minWeeklyRemainingPercent"]')?.value ?? 10);
+        const weekdays = [...card.querySelectorAll('[data-codex-prewarm-weekday]:checked')].map(el => Number(el.getAttribute('data-codex-prewarm-weekday'))).filter(Number.isInteger);
+        if (!weekdays.length) {
+          showOverlayToast('请至少选择一个生效工作日');
+          return;
+        }
+        try {
+          const st = await callRpc('applyCodexPrewarm', {
+            workStart,
+            workEnd,
+            burnDurationMinutes,
+            bufferMinutes,
+            accountId,
+            minWeeklyRemainingPercent,
+            weekdays
+          });
+          if (st) {
+            if (lastStatus) lastStatus.codexPrewarm = st;
+            else lastStatus = { codexPrewarm: st };
+            await fetchOverlayStatus({ fresh: true });
+            renderDashboardOverlay();
+            showOverlayToast(`已保存预热参数 · 锚点 ${(st.anchors || []).join(' / ')}`);
+          }
+        } catch (err) {
+          showOverlayToast(err?.message || '保存 Codex 预热参数失败');
+        }
+        return;
+      }
+      if (action === 'trigger-codex-prewarm') {
+        actionEl.disabled = true;
+        showOverlayToast('正在以极简 Token 触发 Codex 5h 预热...');
+        try {
+          const res = await callRpc('triggerCodexPrewarm', { force: true });
+          if (res?.status) {
+            if (lastStatus) lastStatus.codexPrewarm = res.status;
+            else lastStatus = { codexPrewarm: res.status };
+          }
+          await fetchOverlayStatus({ fresh: true });
+          renderDashboardOverlay();
+          if (res?.ok && res?.triggered) {
+            const tok = res.tokens?.totalTokens || 0;
+            showOverlayToast(`预热成功（消耗 ${tok} tokens）`);
+          } else if (res?.skipped) {
+            showOverlayToast(res.reasonLabel || '已跳过本次预热');
+          } else {
+            showOverlayToast(res?.error || 'Codex 预热失败');
+          }
+        } catch (err) {
+          showOverlayToast(err?.message || 'Codex 预热执行失败');
+        } finally {
+          renderDashboardOverlay();
+        }
+        return;
+      }
       if (action === 'refresh') {
         actionEl.classList?.add('busy');
         fetchOverlayStatus();
@@ -3390,6 +3815,28 @@
         }
       } catch (err) {
         showOverlayToast(err?.message || '保存 Antigravity 规则设置失败');
+        renderDashboardOverlay();
+      }
+      return;
+    }
+    if (target?.dataset?.codexPrewarmSetting) {
+      const key = target.dataset.codexPrewarmSetting;
+      const value = Boolean(target.checked);
+      try {
+        const st = await callRpc('applyCodexPrewarm', { [key]: value });
+        if (st) {
+          if (lastStatus) lastStatus.codexPrewarm = st;
+          else lastStatus = { codexPrewarm: st };
+        }
+        await fetchOverlayStatus({ fresh: true });
+        renderDashboardOverlay();
+        if (key === 'enabled') {
+          showOverlayToast(value ? `已开启 Codex 5h 自动预热（锚点 ${(st?.anchors || []).join(' / ')}）` : '已关闭 Codex 5h 自动预热');
+        } else {
+          showOverlayToast(value ? '已开启重置后空闲自动补开' : '已关闭重置后空闲自动补开');
+        }
+      } catch (err) {
+        showOverlayToast(err?.message || '保存 Codex 预热设置失败');
         renderDashboardOverlay();
       }
       return;
@@ -3645,6 +4092,7 @@
       if (live?.todayUsage) lastTodayUsage = live.todayUsage;
       if (live?.sidebarUsage) lastSidebarUsage = live.sidebarUsage;
       if (live?.runtimeUpdates) lastRuntimeUpdates = live.runtimeUpdates;
+      if (live?.sidebarThreadStatuses) lastSidebarThreadStatuses = live.sidebarThreadStatuses;
       if (live?.appUpdate && !manualAppUpdateCheckInFlight) {
         const prevUpd = lastAppUpdate;
         const nextUpd = live.appUpdate;
@@ -3698,13 +4146,14 @@
     }
     syncActiveThread({ triggerPoll: true });
     ensureMounts();
+    syncSidebarThreadHighlights();
     scheduleOverviewLayout({ withDelayedRecheck: true });
   });
   domObserver.observe(document.body, {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['hidden', 'data-state', 'aria-expanded', 'aria-hidden', 'open']
+    attributeFilter: ['hidden', 'data-state', 'aria-expanded', 'aria-hidden', 'aria-current', 'open']
   });
 
   const onViewportResize = () => {
@@ -3743,6 +4192,7 @@
   const onRouteChange = () => {
     if (disposed) return;
     if (!syncActiveThread({ triggerPoll: true })) {
+      syncSidebarThreadHighlights();
       pollLive({ force: true });
     }
   };
@@ -3892,6 +4342,9 @@
       lastSidebarUsage = null;
       lastRuntimeUpdates = null;
       lastAppUpdate = null;
+      lastSidebarThreadStatuses = null;
+      seenSidebarCompletedAt.clear();
+      clearSidebarThreadHighlights();
       themeSync.dispose();
       if (globalThis.__t3Tools) globalThis.__t3Tools.healthy = false;
     }

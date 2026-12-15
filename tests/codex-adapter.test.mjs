@@ -9,6 +9,31 @@ import { createPricingResolver } from '../src/core/pricing.mjs';
 import { createTelemetryStore } from '../src/core/telemetry-store.mjs';
 import { resolvePaths } from '../src/core/paths.mjs';
 
+test('Codex TTFT counts completed turns once after activation without changing speed', () => {
+  const lines = [JSON.stringify({ type: 'session_meta', payload: { id: 'local' } })];
+  const emit = (type, payload) => lines.push(JSON.stringify({ type, payload, timestamp: new Date(lines.length * 5000).toISOString() }));
+  function turn(turn_id, ms, output_tokens, error = null) {
+    emit('turn_context', { turn_id });
+    emit('event_msg', { type: 'token_count', info: { last_token_usage: { output_tokens } } });
+    emit('token_usage_record', { turn_id, usage: { output_tokens: 75 } });
+    emit('event_msg', { type: 'task_complete', turn_id, time_to_first_token_ms: ms, error });
+  }
+  turn('old', 500, 100);
+  turn('a', 2000, 100);
+  turn('b', 4000, 500);
+  turn('error', 1200, 100, 'failed');
+  turn('missing', null, 100);
+  turn('invalid', -1, 100);
+  const raw = lines.join('\n');
+  const { requests, latestContext: ctx } = parseCodexRolloutContent(raw, { ttftSinceMs: 25000 });
+  assert.deepEqual(requests.map(r => r.ttftMs), [null,null,2000,null,4000,null,null,null,null,null,null,null]);
+  assert.equal(ctx.ttftMs, 3000);
+  assert.equal(ctx.ttftSamples, 2);
+  assert.equal(ctx.sessionStats.latestTtftMs, 4000);
+  const before = parseCodexRolloutContent(raw, { ttftSinceMs: Infinity }).latestContext;
+  for (const key of ['decodeSpeed', 'callTps', 'outputThroughput', 'tps']) assert.equal(ctx[key], before[key]);
+});
+
 test('parseCodexRolloutContent parses token_usage_record ledger, prefers native id over shared session_id, and avoids cache_write double billing', () => {
   const pricing = createPricingResolver('');
   const lines = [

@@ -300,6 +300,8 @@ export function createHttpServer({
         '/api/t3/typography/reset',
         '/api/antigravity/rules/apply',
         '/api/antigravity/rules/reset',
+        '/api/codex/prewarm/apply',
+        '/api/codex/prewarm/trigger',
         '/api/shutdown'
       ]);
       if (req.method === 'POST' && mutatingPaths.has(pathname)) {
@@ -328,7 +330,9 @@ export function createHttpServer({
           '/api/t3/typography/apply': 'applyT3Typography',
           '/api/t3/typography/reset': 'resetT3Typography',
           '/api/antigravity/rules/apply': 'applyAntigravityRules',
-          '/api/antigravity/rules/reset': 'resetAntigravityRules'
+          '/api/antigravity/rules/reset': 'resetAntigravityRules',
+          '/api/codex/prewarm/apply': 'applyCodexPrewarm',
+          '/api/codex/prewarm/trigger': 'triggerCodexPrewarm'
         }[pathname];
         if (action) {
           const body = await readJsonBody(req);
