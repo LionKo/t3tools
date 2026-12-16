@@ -499,6 +499,7 @@ function matchesSimpleSelector(el, sel) {
   if (sel === '[data-thread-id]') return el.getAttribute('data-thread-id') !== null;
   if (sel === 'a[href]') return el.tagName === 'A' && el.getAttribute('href') !== null;
   if (sel === '[data-t3tools-row-state]') return el.getAttribute('data-t3tools-row-state') !== null;
+  if (sel === '[data-t3tools-row-active]') return el.getAttribute('data-t3tools-row-active') !== null;
   if (sel.startsWith('#')) return el.id === sel.slice(1);
   return false;
 }
@@ -627,9 +628,12 @@ test('injected client highlights 4 sidebar row states, keeps needs-input sticky 
   const injectedStyle = head.querySelector('#t3tools-sidebar-status-style');
   assert.ok(injectedStyle, 'should inject sidebar highlight stylesheet');
   assert.match(injectedStyle.textContent, /\[data-t3tools-row-state\]::before/);
+  assert.match(injectedStyle.textContent, /\[data-t3tools-row-active="true"\]/);
+  assert.match(injectedStyle.textContent, /background-image:\s*linear-gradient/);
   assert.match(injectedStyle.textContent, /\[aria-current="page"\]/);
   assert.equal(injectedStyle.textContent.includes('::after'), false, 'must not render occluding right-side badge');
   assert.equal(rowApproval.getAttribute('data-t3tools-row-state'), 'needs-input');
+  assert.equal(rowApproval.getAttribute('data-t3tools-row-active'), null);
   assert.equal(rowApproval.getAttribute('data-t3tools-row-badge'), null);
   assert.equal(rowRunning.getAttribute('data-t3tools-row-state'), 'running', 'should fall back to child a[href] when data-thread-item is empty');
   assert.equal(rowRunning.getAttribute('data-t3tools-row-badge'), null);
@@ -640,6 +644,7 @@ test('injected client highlights 4 sidebar row states, keeps needs-input sticky 
   assert.equal(rowRecent.getAttribute('data-t3tools-row-state'), 'recent');
   assert.equal(rowRemoteSameId.getAttribute('data-t3tools-row-state'), null, 'must not highlight remote env row');
   assert.equal(rowIdle.getAttribute('data-t3tools-row-state'), null);
+  assert.equal(rowIdle.getAttribute('data-t3tools-row-active'), 'true', 'active idle row should receive active highlight attr');
 
   // 2. Visiting the needs-input thread MUST NOT clear its highlight while approval is still pending
   locationObj.hash = `#/${localEnv}/t-approval`;
@@ -647,6 +652,8 @@ test('injected client highlights 4 sidebar row states, keeps needs-input sticky 
   win.dispatchEvent(new Event('hashchange'));
   await delay(30);
   assert.equal(rowApproval.getAttribute('data-t3tools-row-state'), 'needs-input', 'needs-input must stay highlighted even when active/viewed');
+  assert.equal(rowApproval.getAttribute('data-t3tools-row-active'), 'true', 'active needs-input row should get extra bright active marker');
+  assert.equal(rowIdle.getAttribute('data-t3tools-row-active'), null, 'previous active row must clear active marker on switch');
 
   // 3. Leaving without confirming still keeps needs-input; resolving pending clears it
   locationObj.hash = `#/${localEnv}/t-idle`;
@@ -719,6 +726,7 @@ test('injected client highlights 4 sidebar row states, keeps needs-input sticky 
   await delay(30);
   assert.equal(rowRunning.getAttribute('data-t3tools-row-state'), null);
   assert.equal(rowDone.getAttribute('data-t3tools-row-state'), null);
+  assert.equal(rowFailed.getAttribute('data-t3tools-row-active'), null);
   assert.equal(head.querySelector('#t3tools-sidebar-status-style'), null);
 
   // 8. Re-enabling works, and dispose() cleans up everything
@@ -726,9 +734,11 @@ test('injected client highlights 4 sidebar row states, keeps needs-input sticky 
   win.dispatchEvent(new Event('focus'));
   await delay(30);
   assert.equal(rowRunning.getAttribute('data-t3tools-row-state'), 'running');
+  assert.equal(rowFailed.getAttribute('data-t3tools-row-active'), 'true');
 
   context.__t3Tools.dispose();
   assert.equal(rowRunning.getAttribute('data-t3tools-row-state'), null);
+  assert.equal(rowFailed.getAttribute('data-t3tools-row-active'), null);
   assert.equal(head.querySelector('#t3tools-sidebar-status-style'), null);
 });
 
@@ -943,7 +953,9 @@ test('remote bridge exposes /api/remote/sidebar-statuses with ETag 304 and injec
     win.dispatchEvent(new Event('hashchange'));
     await delay(30);
     assert.equal(rowKnightDone.getAttribute('data-t3tools-row-state'), null, 'visiting Knight unread-done clears Knight row');
+    assert.equal(rowKnightDone.getAttribute('data-t3tools-row-active'), 'true', 'visiting Knight row marks ONLY Knight row as active');
     assert.equal(rowLocal.getAttribute('data-t3tools-row-state'), 'unread-done', 'local row with same threadId must remain unread-done');
+    assert.equal(rowLocal.getAttribute('data-t3tools-row-active'), null, 'local row with same threadId must NOT be marked active when viewing Knight');
 
     context.__t3Tools.dispose();
   } finally {
