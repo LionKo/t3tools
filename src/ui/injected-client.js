@@ -1515,13 +1515,13 @@
       box-shadow: inset 3.5px 0 0 #22c55e, inset 0 0 0 1px rgba(34, 197, 94, 0.36) !important;
     }
     [data-t3tools-row-state="recent"] {
-      background-color: rgba(167, 139, 250, 0.08) !important;
+      background-color: rgba(156, 163, 175, 0.08) !important;
     }
     [data-t3tools-row-state="recent"]:is([aria-current="page"], [data-active="true"], [data-selected="true"], :has([aria-current="page"], [data-active="true"], [data-selected="true"])) {
-      background-color: rgba(167, 139, 250, 0.15) !important;
+      background-color: rgba(156, 163, 175, 0.15) !important;
     }
     [data-t3tools-row-state="recent"]::before {
-      box-shadow: inset 2.5px 0 0 rgba(167, 139, 250, 0.85), inset 0 0 0 1px rgba(167, 139, 250, 0.24) !important;
+      box-shadow: inset 2.5px 0 0 rgba(156, 163, 175, 0.65), inset 0 0 0 1px rgba(156, 163, 175, 0.20) !important;
     }
     :root:not(.dark) [data-t3tools-row-state="needs-input"] {
       background-color: rgba(245, 158, 11, 0.14) !important;
@@ -1556,13 +1556,13 @@
       box-shadow: inset 3.5px 0 0 #16a34a, inset 0 0 0 1px rgba(22, 163, 74, 0.34) !important;
     }
     :root:not(.dark) [data-t3tools-row-state="recent"] {
-      background-color: rgba(124, 58, 237, 0.065) !important;
+      background-color: rgba(100, 116, 139, 0.065) !important;
     }
     :root:not(.dark) [data-t3tools-row-state="recent"]:is([aria-current="page"], [data-active="true"], [data-selected="true"], :has([aria-current="page"], [data-active="true"], [data-selected="true"])) {
-      background-color: rgba(124, 58, 237, 0.13) !important;
+      background-color: rgba(100, 116, 139, 0.13) !important;
     }
     :root:not(.dark) [data-t3tools-row-state="recent"]::before {
-      box-shadow: inset 2.5px 0 0 rgba(124, 58, 237, 0.78), inset 0 0 0 1px rgba(124, 58, 237, 0.22) !important;
+      box-shadow: inset 2.5px 0 0 rgba(100, 116, 139, 0.58), inset 0 0 0 1px rgba(100, 116, 139, 0.20) !important;
     }
     @media (prefers-reduced-motion: reduce) {
       [data-t3tools-row-state="needs-input"]::before,

@@ -1933,7 +1933,7 @@ const PT_SHARED_CSS = `
 .pt-sb-legend-item[data-state="running"] { --pt-sb-tone: #38bdf8; --pt-sb-bar: 3.5px; }
 .pt-sb-legend-item[data-state="unread-failed"] { --pt-sb-tone: #f87171; --pt-sb-bar: 3.5px; }
 .pt-sb-legend-item[data-state="unread-done"] { --pt-sb-tone: #22c55e; --pt-sb-bar: 3.5px; }
-.pt-sb-legend-item[data-state="recent"] { --pt-sb-tone: #a78bfa; --pt-sb-bar: 2.5px; background: color-mix(in srgb, var(--pt-sb-tone) 8%, transparent); box-shadow: inset 2.5px 0 0 color-mix(in srgb, var(--pt-sb-tone) 85%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--pt-sb-tone) 24%, transparent); }
+.pt-sb-legend-item[data-state="recent"] { --pt-sb-tone: var(--pt-muted, #9ca3af); --pt-sb-bar: 2.5px; background: color-mix(in srgb, var(--pt-sb-tone) 8%, transparent); box-shadow: inset 2.5px 0 0 color-mix(in srgb, var(--pt-sb-tone) 65%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--pt-sb-tone) 20%, transparent); }
 .pt-sb-legend-icon {
   width: 22px;
   height: 22px;
