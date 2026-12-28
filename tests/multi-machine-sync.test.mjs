@@ -40,6 +40,9 @@ function makeRow(overrides = {}) {
     nativeSessionId: overrides.nativeSessionId || 'sess-1',
     modelId: overrides.modelId || 'gemini-4-neon',
     modelRaw: overrides.modelRaw || 'gemini-4-neon',
+    requestedModel: overrides.requestedModel || '',
+    actualModel: overrides.actualModel || '',
+    modelSource: overrides.modelSource || '',
     effort: overrides.effort || 'high',
     role: overrides.role || 'planner',
     timestampMs: now,
@@ -133,7 +136,8 @@ test('two-machine folder sync merges tokens without collisions, prevents re-expo
       }
     });
     storeA.replaceSourceRequests('agy:sess-a', 'v1', [
-      makeRow({ id: 'same-id-1', timestampMs: now, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 500, costUsd: 0.1, t3ThreadTitle: 'Private Title A', status: 'error', errorCode: 'timeout', errorText: 'secret stack trace A' })
+      makeRow({ id: 'same-id-1', timestampMs: now, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 500, costUsd: 0.1, t3ThreadTitle: 'Private Title A', status: 'error', errorCode: 'timeout', errorText: 'secret stack trace A',
+        requestedModel: 'Gemini Neon (High)', actualModel: 'gemini-4-neon-s', modelSource: 'agy-gen-metadata' })
     ]);
     const syncA = createFolderSync({ paths: { home: join(root, 'a') }, store: storeA, settings: settingsA, env: {}, hostnameFn: () => 'HostA' });
 
@@ -180,6 +184,9 @@ test('two-machine folder sync merges tokens without collisions, prevents re-expo
     assert.equal(remoteInB.t3ThreadTitle, '');
     assert.equal(remoteInB.errorText, '');
     assert.equal(remoteInB.errorCode, 'timeout');
+    assert.equal(remoteInB.requestedModel, 'Gemini Neon (High)');
+    assert.equal(remoteInB.actualModel, 'gemini-4-neon-s');
+    assert.equal(remoteInB.modelSource, 'agy-gen-metadata');
 
     // Re-running sync on A must NOT re-export B's rows back into A's manifest
     syncA.sync({ force: true, now: now + 3000 });
@@ -349,7 +356,7 @@ test('schema v3 migrates in-place to v5 preserving local rows and deferInitialSy
   const store = createTelemetryStore(dbPath);
   let daemon = null;
   try {
-    assert.equal(store.getMeta('schema_version'), '5');
+    assert.equal(store.getMeta('schema_version'), '6');
     assert.equal(store.getSourceStamp('agy:legacy-1'), 'stamp-1');
     const rows = store.listAllRequests();
     assert.equal(rows.length, 1);
@@ -706,7 +713,8 @@ test('folderSync guards malformed peer manifests, journal failures, >MAX_SAFE_IN
     settingsA.update({ multiMachineSync: { enabled: true, syncDir: sharedDir, machineLabel: 'HardA' } });
     // Extremely large timestamp (> Number.MAX_SAFE_INTEGER) must clamp cleanly without ERR_OUT_OF_RANGE
     storeA.replaceSourceRequests('agy:safe', 'v1', [
-      makeRow({ id: 'safe-1', timestampMs: now, billingTsMs: 1e18 })
+      makeRow({ id: 'safe-1', timestampMs: now, billingTsMs: 1e18,
+        requestedModel: 'Gemini Neon (XHigh)', actualModel: 'gemini-4-neon-b', modelSource: 'agy-gen-metadata' })
     ]);
     const syncA = createFolderSync({ paths: { home: join(root, 'a') }, store: storeA, settings: settingsA, env: {}, hostnameFn: () => 'HardA' });
     const stA = await syncA.syncAsync({ force: true, now });
@@ -727,6 +735,7 @@ test('folderSync guards malformed peer manifests, journal failures, >MAX_SAFE_IN
     const syncB = createFolderSync({ paths: { home: join(root, 'b') }, store: storeB, settings: settingsB, env: {}, hostnameFn: () => 'HardB' });
     assert.equal((await syncB.syncAsync({ force: true, now: now + 3000 })).state, 'ok');
     assert.equal(storeB.listAllRequests().length, 1);
+    assert.equal(storeB.listAllRequests()[0].actualModel, 'gemini-4-neon-b');
 
     const manifestPathA = join(sharedDir, 'machines', syncA.getLocalMachineId(), 'manifest.json');
     const badManifest = JSON.parse(readFileSync(manifestPathA, 'utf8'));

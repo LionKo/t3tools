@@ -1030,6 +1030,7 @@
     status: 'all',
     session: '',
     onlyAnomalies: false,
+    onlyModelMismatch: false,
     heatmapMetric: initialHeatmapMetric,
     quotaDriver: 'all',
     quotaSort: 'remaining',
@@ -3874,6 +3875,7 @@
         errorCode: 'all',
         status: 'all',
         onlyAnomalies: false,
+        onlyModelMismatch: false,
         day: '',
         session: '',
         detailId: '',
@@ -4153,11 +4155,11 @@
     if (!el) return;
     const key = el.getAttribute('data-pt-filter');
     if (key === 'session') return;
-    if (key === 'onlyAnomalies' || key === 'includeRetried' || key === 'errorOnlyToday') dashState[key] = Boolean(el.checked);
+    if (key === 'onlyAnomalies' || key === 'onlyModelMismatch' || key === 'includeRetried' || key === 'errorOnlyToday') dashState[key] = Boolean(el.checked);
     else dashState[key] = el.value;
     dashState.page = 1;
     // Keep account selectors in header & filter bar synced; partial update only for table-local filters
-    const partial = dashState.tab === 'requests' && (key === 'model' || key === 'status' || key === 'errorCode' || key === 'onlyAnomalies');
+    const partial = dashState.tab === 'requests' && (key === 'model' || key === 'status' || key === 'errorCode' || key === 'onlyAnomalies' || key === 'onlyModelMismatch');
     refreshDashboard({ partialRequestsOnly: partial });
   }
 

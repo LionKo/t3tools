@@ -1,5 +1,6 @@
 ﻿import { formatLocalDay } from './heatmap-health.mjs';
 import { isCanceledRequest } from './error-alerts.mjs';
+import { normalizeModelIdentity } from '../core/pricing.mjs';
 
 const labels = { antigravity: 'Antigravity 对话库', codex: 'Codex Rollout', t3scan: 'T3 扫描缓存', other: '其他来源' };
 export function sourceGroup(key = '') {
@@ -11,10 +12,28 @@ export function sourceGroup(key = '') {
 const dims = ['model','modelAt','account','driver','machine'];
 const dimensions = () => Object.fromEntries(dims.map(k => [k, new Map()]));
 const tokens = ['inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens','thinkingTokens'];
-const counters = ['calls','knownOutcomeCount','successCount','errors','retried','recordedOnly','anomalies','excludedCompactions',
+const counters = ['calls','knownOutcomeCount','successCount','errors','retried','recordedOnly','anomalies','excludedCompactions','observedModels','modelMismatches',
   ...tokens,'totalTokens','savedUsd','pricedCount','unpricedCount','decodeOut','decodeMs','decodeN','floorOut','floorMs','floorN','ttftSumMs','ttftCount'];
 const zero = Object.fromEntries([...counters, 'costUsd'].map(k => [k, 0]));
 function empty() { return { ...zero }; }
+function canonicalModelForCompare(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  let id = normalizeModelIdentity(s).id;
+  if (!id || id === 'unknown') return s.toLowerCase();
+  // Strip backend tier/snapshot suffixes and align short Gemini 4 aliases
+  id = id.replace(/-20\d{2}-\d{2}-\d{2}$/, '');
+  id = id.replace(/-tiered$/, '');
+  id = id.replace(/^gemini-(neon|carbon|helium|argon|hydrogen)$/, 'gemini-4-$1');
+  return id;
+}
+export function isModelMismatch(r) {
+  const reqRaw = String(r?.requestedModel || r?.modelRaw || '').trim();
+  const actRaw = String(r?.actualModel || '').trim();
+  if (!reqRaw || !actRaw) return false;
+  if (reqRaw.toLowerCase() === actRaw.toLowerCase()) return false;
+  return canonicalModelForCompare(reqRaw) !== canonicalModelForCompare(actRaw);
+}
 function sample(r) {
   const s = empty();
   const canceled = isCanceledRequest(r);
@@ -26,6 +45,8 @@ function sample(r) {
   s.retried = +(!canceled && r.retries > 0);
   s.anomalies = +Boolean(r.cacheAnomaly);
   s.excludedCompactions = +r.excludedCompaction;
+  s.observedModels = +Boolean(r.actualModel);
+  s.modelMismatches = +Boolean(r.modelMismatched);
   for (const k of tokens) s[k] = r[k] || 0;
   s.totalTokens = s.inputTokens + s.outputTokens + s.cacheReadTokens + s.cacheWriteTokens;
   s.pricedCount = +(r.costUsd != null);
@@ -48,6 +69,7 @@ function add(a,b) {
   a.successCount += b.successCount; a.errors += b.errors; a.retried += b.retried;
   a.recordedOnly += b.recordedOnly; a.anomalies += b.anomalies;
   a.excludedCompactions += b.excludedCompactions;
+  a.observedModels += b.observedModels; a.modelMismatches += b.modelMismatches;
   a.inputTokens += b.inputTokens; a.outputTokens += b.outputTokens;
   a.cacheReadTokens += b.cacheReadTokens; a.cacheWriteTokens += b.cacheWriteTokens;
   a.thinkingTokens += b.thinkingTokens; a.totalTokens += b.totalTokens;
@@ -81,6 +103,7 @@ export function buildRequestLedger(rows, range, q, diagnosis, csvOnly = false, s
   const search = String(q.session || q.q || '').trim().toLowerCase();
   const matches = (key,v) => !q[key] || q[key] === 'all' || q[key] === v;
   const onlyAnomalies = [true,'true','1'].includes(q.onlyAnomalies);
+  const onlyModelMismatch = [true,'true','1'].includes(q.onlyModelMismatch);
   const span = range.end-range.start;
   const bucket = range.preset === 'all' || span > 120*86400000 ? 'week' : span <= 2*86400000 ? 'hour' : 'day';
   for (const row of rows) {
@@ -88,7 +111,7 @@ export function buildRequestLedger(rows, range, q, diagnosis, csvOnly = false, s
     const incident = !canceled && (row.status === 'error' || (row.status === 'success' && row.retries > 0));
     if ((q.requestId && row.id !== q.requestId) || (!matches('errorCode',incident ? row.errorCode || 'other' : (canceled ? 'canceled' : ''))) ||
       (q.status === 'retried' ? (canceled || !row.retries) : q.status === 'error_or_retried' ? !incident : q.status === 'error' ? (canceled || row.status !== 'error') : !matches('status',row.status))) continue;
-    if (search && !['t3ThreadTitle','t3ThreadId','nativeSessionId','modelId','modelRaw','accountId','providerDriver','machineLabel','machineId','id','errorText'].some(k=>String(row[k] || '').toLowerCase().includes(search))) continue;
+    if (search && !['t3ThreadTitle','t3ThreadId','nativeSessionId','modelId','modelRaw','requestedModel','actualModel','accountId','providerDriver','machineLabel','machineId','id','errorText'].some(k=>String(row[k] || '').toLowerCase().includes(search))) continue;
     const account = matches('account',row.accountId), model = matches('model',row.modelId), driver = matches('driver',row.providerDriver);
     const machineFilter = q.machine || 'all';
     const machine = machineFilter === 'all' ? true : machineFilter === 'local' ? !row.isRemote : (row.machineId || 'local') === machineFilter;
@@ -96,13 +119,14 @@ export function buildRequestLedger(rows, range, q, diagnosis, csvOnly = false, s
     const day = !q.day || q.day === formatLocalDay(row.timestampMs);
     const inRange = range.match(row), inSiblingRange = siblingRange === range ? inRange : siblingRange.match(row);
     if (!inRange && !inSiblingRange) continue;
-    const r = { ...row, sourceGroup: group, cacheAnomaly: diagnosis.anomalies.get(row.id) || null, excludedCompaction: diagnosis.excludedCompactions.has(row.id) };
+    const r = { ...row, sourceGroup: group, modelMismatched: isModelMismatch(row), cacheAnomaly: diagnosis.anomalies.get(row.id) || null, excludedCompaction: diagnosis.excludedCompactions.has(row.id) };
     const selected = inRange && account && model && driver && machine;
     if (selected && day && source) {
       if (r.cacheAnomaly) anomalies[r.cacheAnomaly.kind]++;
       if (r.excludedCompaction) anomalies.excludedCompactions++;
     }
     if (onlyAnomalies && !r.cacheAnomaly) continue;
+    if (onlyModelMismatch && !r.modelMismatched) continue;
     if (selected && day && source) filtered.push(r);
     if (csvOnly) continue;
     const s = sample(r);
@@ -168,7 +192,7 @@ export function buildRequestLedger(rows, range, q, diagnosis, csvOnly = false, s
     by:q.day ? lists(by) : chartShares,chartBy:chartShares,speeds:{speedMinTokens:50,items}}};
 }
 function exportCsv(rows) {
-  const keys = 'id dedupeKey timestampMs billingTsMs providerDriver accountId sourceGroup sourceKey modelId modelRaw effort role t3ThreadId t3ThreadTitle nativeSessionId status outcomeKnown retries retryDelayMs errorCode errorText inputTokens outputTokens cacheReadTokens cacheWriteTokens thinkingTokens cacheHitPercent contextUsedTokens contextMaxTokens costUsd savedUsd durationMs ttftMs streamingMs tps tpsKind tpsEstimated compactionBefore excludedCompaction cacheAnomaly machineId machineLabel isRemote'.split(' ');
+  const keys = 'id dedupeKey timestampMs billingTsMs providerDriver accountId sourceGroup sourceKey modelId modelRaw requestedModel actualModel modelSource effort role t3ThreadId t3ThreadTitle nativeSessionId status outcomeKnown retries retryDelayMs errorCode errorText inputTokens outputTokens cacheReadTokens cacheWriteTokens thinkingTokens cacheHitPercent contextUsedTokens contextMaxTokens costUsd savedUsd durationMs ttftMs streamingMs tps tpsKind tpsEstimated compactionBefore excludedCompaction cacheAnomaly machineId machineLabel isRemote'.split(' ');
   const quote = value => {
     const text = typeof value === 'string' && /^(?:\s*[=+@-]|[\t\r\n])/.test(value) ? "'" + value : String(value ?? '');
     return '"' + text.replaceAll('"','""') + '"';

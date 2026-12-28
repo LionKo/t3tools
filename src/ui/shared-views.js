@@ -230,7 +230,7 @@ const PT_SHARED_CSS = `
 .pt-led-req h3{display:flex;gap:10px;align-items:center}.pt-led-req pre{padding:10px;background:var(--pt-surface)}
 .pt-led-root *{box-sizing:border-box}.pt-led-root small{color:var(--pt-muted);font-size:11px}.pt-led-tools,.pt-led-tools>div,.pt-led-bar,.pt-led-head,.pt-led-pager{display:flex;align-items:center;flex-wrap:wrap;gap:7px}.pt-led-tools{margin-bottom:12px}.pt-led-tools label,.pt-led-bar span{font-size:12px;color:var(--pt-muted)}.pt-led-tools select{max-width:175px}.pt-led-tools input{flex:1;min-width:180px}.pt-led-root button{cursor:pointer}.pt-led-root button.on{background:var(--pt-surface);color:var(--pt-accent);border-color:var(--pt-accent)}.pt-led-root button:disabled{opacity:.45;cursor:default}
 .pt-led-segs{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:7px;background:var(--pt-surface);border:1px solid var(--pt-border)}.pt-led-segs button{border:0;background:transparent;padding:3px 9px;border-radius:5px;color:var(--pt-muted)}.pt-led-segs button.on{background:var(--pt-card);color:var(--pt-fg);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.2)}
-.pt-led-strip,.pt-led-trend,.pt-led-speed,.pt-led-vias,.pt-led-box,.pt-led-wrap{border:1px solid var(--pt-border);border-radius:var(--pt-radius,10px);background:var(--pt-card);margin-bottom:12px}.pt-led-strip{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr) minmax(0,.82fr) minmax(0,1.05fr) minmax(0,1.18fr);overflow:hidden}.pt-led-strip>div{padding:9px 11px;min-width:0;border-inline-end:1px solid var(--pt-border);transition:background-color .14s ease}.pt-led-strip>div:last-child{border-inline-end:0}.pt-led-strip>div[data-pt-ov-jump]{cursor:pointer}.pt-led-strip>div[data-pt-ov-jump]:hover{background:color-mix(in srgb,var(--pt-accent) 6%,var(--pt-card))}.pt-led-strip strong,.pt-led-strip small{display:block}.pt-led-strip strong{font-size:19px;line-height:1.2;letter-spacing:-.025em;margin:2px 0 3px;white-space:nowrap}.pt-led-strip small{line-height:1.35}.pt-led-cost,.duration-fast,.pt-led-st.success{color:var(--pt-success)}.pt-led-st.canceled{color:var(--pt-muted)}.duration-slow{color:var(--pt-warning)}.duration-long,.pt-led-st.error,.pt-led-jump[data-pt-led-jump=error],.pt-led-jump[data-pt-ov-jump=error]{color:var(--pt-danger)}.pt-led-root .pt-led-jump{background:none;border:0;padding:0;font-size:inherit;text-decoration:underline dotted;color:inherit;cursor:pointer}.pt-led-root .pt-led-jump:hover{color:var(--pt-accent)}.pt-led-meter{height:5px;border-radius:3px;overflow:hidden;background:var(--pt-surface);margin-top:6px}.pt-led-meter i,.pt-led-hscroll i{display:block;height:100%;background:var(--pt-success)}
+.pt-led-strip,.pt-led-trend,.pt-led-speed,.pt-led-vias,.pt-led-box,.pt-led-wrap{border:1px solid var(--pt-border);border-radius:var(--pt-radius,10px);background:var(--pt-card);margin-bottom:12px}.pt-led-strip{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr) minmax(0,.82fr) minmax(0,1.05fr) minmax(0,1.18fr);overflow:hidden}.pt-led-strip>div{padding:9px 11px;min-width:0;border-inline-end:1px solid var(--pt-border);transition:background-color .14s ease}.pt-led-strip>div:last-child{border-inline-end:0}.pt-led-strip>div[data-pt-ov-jump]{cursor:pointer}.pt-led-strip>div[data-pt-ov-jump]:hover{background:color-mix(in srgb,var(--pt-accent) 6%,var(--pt-card))}.pt-led-strip strong,.pt-led-strip small{display:block}.pt-led-strip strong{font-size:19px;line-height:1.2;letter-spacing:-.025em;margin:2px 0 3px;white-space:nowrap}.pt-led-strip small{line-height:1.35}.pt-led-cost,.duration-fast,.pt-led-st.success{color:var(--pt-success)}.pt-led-st.canceled{color:var(--pt-muted)}.duration-slow{color:var(--pt-warning)}.duration-long,.pt-led-st.error,.pt-led-jump[data-pt-led-jump=error],.pt-led-jump[data-pt-ov-jump=error]{color:var(--pt-danger)}.pt-led .pt-response-model{white-space:normal;overflow-wrap:anywhere}.pt-led-jump[data-pt-led-jump=modelMismatch]{color:var(--pt-danger)}.pt-led-root .pt-led-jump{background:none;border:0;padding:0;font-size:inherit;text-decoration:underline dotted;color:inherit;cursor:pointer}.pt-led-root .pt-led-jump:hover{color:var(--pt-accent)}.pt-led-meter{height:5px;border-radius:3px;overflow:hidden;background:var(--pt-surface);margin-top:6px}.pt-led-meter i,.pt-led-hscroll i{display:block;height:100%;background:var(--pt-success)}
 .pt-ov-root{display:flex;flex-direction:column;gap:12px}.pt-ov-root .pt-led-strip,.pt-ov-root .pt-led-trend{margin-bottom:0}.pt-cycle-pill{appearance:none;border:1px solid var(--pt-border);background:var(--pt-card);color:var(--pt-fg);border-radius:999px;padding:2px 9px;font:inherit;font-size:11px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;transition:border-color .14s ease,background-color .14s ease}.pt-cycle-pill:hover{border-color:var(--pt-accent);background:color-mix(in srgb,var(--pt-accent) 10%,var(--pt-card))}.pt-quota-chip.active{border-color:var(--pt-accent);background:color-mix(in srgb,var(--pt-accent) 14%,var(--pt-surface));box-shadow:0 0 0 1px color-mix(in srgb,var(--pt-accent) 30%,transparent)}.pt-ov-hint{font-size:11px;color:var(--pt-muted);margin-inline-start:6px}.pt-led-head-card{border:1px solid var(--pt-border);border-radius:var(--pt-radius,10px);background:var(--pt-card);margin-bottom:10px}.pt-model-link{appearance:none;border:0;background:none;padding:0;color:var(--pt-fg);font:inherit;font-weight:700;cursor:pointer;text-align:left;text-decoration:underline dotted transparent;transition:color .14s ease,text-decoration-color .14s ease}.pt-model-link:hover{color:var(--pt-accent);text-decoration-color:var(--pt-accent)}.pt-sort-th{appearance:none;border:0;background:none;padding:0;color:inherit;font:inherit;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:3px}.pt-sort-th:hover,.pt-sort-th.on{color:var(--pt-fg)}
 .pt-led-bar,.pt-led-head,.pt-led-speed h4{padding:9px 12px}.pt-led-bar span,.pt-led-head small:first-of-type{margin-inline-start:auto}.pt-led-body{display:grid;grid-template-columns:minmax(0,1fr) 272px;border-top:1px solid var(--pt-border)}.pt-led-chart{height:236px;position:relative}.pt-led-chart svg{display:block;width:100%;height:100%;font:11px var(--pt-font-sans);fill:var(--pt-muted)}.pt-led-hit{fill:transparent;cursor:pointer}.pt-led-hit:hover,.pt-led-hit.selected{fill:var(--pt-accent);fill-opacity:.14}.pt-led-tip{position:absolute;z-index:4;background:var(--pt-card);padding:8px 10px;border:1px solid var(--pt-border);border-radius:8px;box-shadow:var(--pt-shadow);pointer-events:none;font-size:11px;max-width:100%;max-height:100%;overflow:hidden}
 .pt-led-rank{height:0;min-height:100%;overflow-y:auto;border-left:1px solid var(--pt-border);padding:5px}.pt-led-rank.more-below{mask-image:linear-gradient(#000 92%,transparent)}.pt-led-rank.more-above{mask-image:linear-gradient(transparent,#000 8%)}.pt-led-rank.more-above.more-below{mask-image:linear-gradient(transparent,#000 8%,#000 92%,transparent)}.pt-led-rank button{display:grid;width:100%;grid-template-columns:minmax(0,1fr) auto;gap:4px;text-align:left;padding:7px;border-radius:7px;background:none;border:0;color:inherit}.pt-led-rank b{color:var(--sw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pt-led-rank i,.pt-led-rank small{grid-column:span 2}.pt-led-rank i{height:3px;background:var(--sw);border-radius:4px}.pt-led-rank button:hover,.pt-led tbody tr:hover{background:var(--pt-surface)}
@@ -6686,12 +6686,15 @@ function ledControls(data,s) {
   for(const m of f.models || []) if(!models.has(m)) models.set(m,0);
   const codes=new Set(Object.keys(data?.errorInsights?.summary?.byCode || {}));
   if(s.errorCode && s.errorCode!=='all') codes.add(s.errorCode);
-  const active=s.onlyAnomalies?'anomaly':s.status || 'all';
+  const active=s.onlyModelMismatch?'modelMismatch':s.onlyAnomalies?'anomaly':s.status || 'all';
   const anomTotal=Number(data?.anomalySummary?.total || 0);
+  const mismatchTotal=Number(l?.totals?.modelMismatches || 0);
+  const segs=[['all','全部'],['error','失败'],['retried','重试'],['anomaly',anomTotal>0?'掉缓存 <b data-pt-anomaly-count>'+anomTotal+'</b>':'掉缓存']];
+  if(mismatchTotal>0 || s.onlyModelMismatch) segs.push(['modelMismatch',mismatchTotal>0?'模型名差异 <b>'+mismatchTotal+'</b>':'模型名差异']);
   return ((f.drivers?.length>1 || (s.driver && s.driver!=='all'))?ledSelect('driver','渠道',(f.drivers || []).map(d=>[d,d]),s.driver):'')+
     ledSelect('model','模型',[...models].map(([m,n])=>[m,m+' · '+fmtTokens(n)]),s.model)+
     (codes.size?ledSelect('errorCode','错误类型',[...codes].map(c=>[c,ERROR_CODE_LABELS[c] || c]),s.errorCode):'')+
-    '<span class="pt-led-segs">'+[['all','全部'],['error','失败'],['retried','重试'],['anomaly',anomTotal>0?'掉缓存 <b data-pt-anomaly-count>'+anomTotal+'</b>':'掉缓存']].map(([v,n])=>ledBtn('status',v,n,active===v)).join('')+'</span>'+
+    '<span class="pt-led-segs">'+segs.map(([v,n])=>ledBtn('status',v,n,active===v)).join('')+'</span>'+
     ['day','errorCode','status','requestId'].filter(k=>s[k] && s[k]!=='all' && (k!=='status' || ['success','error_or_retried'].includes(s[k]))).map(k=>ledBtn('clear',k,esc(({success:'成功',error_or_retried:'失败或重试'}[s[k]] || s[k]))+' ×')).join('');
 }
 function ledStrip(t) {
@@ -6796,6 +6799,34 @@ function ledTrend(l,s) {
     </div>
   </section>`;
 }
+const MODEL_SOURCE_LABELS = {
+  'rollout-reroute': 'Codex 路由重分配 (model_reroute)',
+  'agy-gen-metadata': 'Antigravity 对话库 (gen_metadata.data → 1.19 response_model)'
+};
+function requestModelLabel(r) {
+  if (r.modelSource === 'agy-gen-metadata') return r.requestedModel || '未记录';
+  return r.requestedModel || r.modelRaw || r.modelId || '—';
+}
+function missingModelLabel(r) {
+  if (r.isRemote) return '同步记录未提供';
+  if (r.providerDriver === 'codex') return '未记录路由重分配';
+  return '未记录';
+}
+function formatModelCellHtml(r) {
+  const display = r.modelId || r.modelRaw || '—';
+  const actual = String(r.actualModel || '').trim();
+  if (!actual) return esc(display) + (r.providerDriver === 'antigravity'
+    ? '<small>响应模型 ' + missingModelLabel(r) + '</small>' : '');
+  return '<span class="pt-response-model">' + esc(actual) + '</span><small>请求 ' + esc(requestModelLabel(r)) + '</small>';
+}
+function formatModelTooltip(r) {
+  const parts = ['请求模型 ' + requestModelLabel(r)];
+  if (r.actualModel || r.providerDriver === 'antigravity') {
+    parts.push((r.providerDriver === 'codex' ? '路由目标 ' : '响应模型 ') + (r.actualModel || missingModelLabel(r)));
+  }
+  if (r.modelSource) parts.push(MODEL_SOURCE_LABELS[r.modelSource] || r.modelSource);
+  return parts.join(' · ');
+}
 function renderRequestsTableCardHtml(data,s={}) {
   const p=data?.requests || {items:[],total:0,page:1,totalPages:1},l=data?.requestsLedger,t=l?.totals;
   const cols=[['时间','when'],['账号 / 来源','where'],['模型','model'],['推理','lc-opt'],['会话','session'],['输入','n'],['输出','n'],['缓存写','n lc-opt'],['缓存读','n lc-opt'],['命中率','n lc-opt2'],['费用','n cost'],['首字响应','n ttft lc-opt2'],['耗时','n duration'],['速度','n speed'],['状态','st']];
@@ -6806,15 +6837,16 @@ function renderRequestsTableCardHtml(data,s={}) {
     const whereMeta = [source, r.role, multiMachine ? (r.machineLabel || (r.isRemote ? r.machineId : '本机')) : ''].filter(Boolean).join(' · ');
     const reqSessionTitle = formatSessionDisplayTitle(r.t3ThreadTitle, r.t3ThreadId || r.nativeSessionId || '', { isRemote: Boolean(r.isRemote), machineLabel: r.machineLabel || '' });
     const values=[esc(fmtTime(r.timestampMs)), '<i class="pt-led-dot '+(r.providerDriver==='codex'?'cx':'')+'"></i>'+esc(r.accountId)+' <small>'+esc(whereMeta)+'</small>',
-      esc(r.modelId),esc(r.effort || '—'),esc(reqSessionTitle || '—'),fmtTokens(r.inputTokens),fmtTokens(r.outputTokens),fmtTokens(r.cacheWriteTokens),fmtTokens(r.cacheReadTokens),ledPct(r.cacheHitPercent),fmtUsd(r.costUsd),fmtDuration(r.ttftMs),fmtDuration(r.durationMs),r.tps!=null?(r.tpsEstimated || r.tpsKind==='e2e-estimate'?'≥':'')+Math.round(r.tps)+' tok/s':'—',
-      '<b class="pt-led-st '+esc(r.status)+'">● '+ledStatus(r)+'</b>'+[r.retries?'重试 '+r.retries+(r.retryDelayMs!=null?' · 耽误 '+fmtDuration(r.retryDelayMs):''):'',r.cacheAnomaly?.label,r.excludedCompaction?'压缩排除':''].filter(Boolean).map(b=>'<small>'+esc(b)+'</small>').join('')];
-    const tip={2:r.modelRaw,4:r.t3ThreadTitle || r.nativeSessionId,6:'思考 '+fmtTokens(r.thinkingTokens),11:ttft,12:(r.durationMs ?? '—')+' ms · ≤10s 快 · 10–30s 中 · >30s 慢 · '+ttft+(r.retryDelayMs!=null?' · 重试耽误 '+fmtDuration(r.retryDelayMs):''),13:r.tpsKind==='generation'?'流式生成实测':r.tpsKind==='e2e-estimate'?'端到端耗时推算的速度下限':'暂无计时'};
+      formatModelCellHtml(r),esc(r.effort || '—'),esc(reqSessionTitle || '—'),fmtTokens(r.inputTokens),fmtTokens(r.outputTokens),fmtTokens(r.cacheWriteTokens),fmtTokens(r.cacheReadTokens),ledPct(r.cacheHitPercent),fmtUsd(r.costUsd),fmtDuration(r.ttftMs),fmtDuration(r.durationMs),r.tps!=null?(r.tpsEstimated || r.tpsKind==='e2e-estimate'?'≥':'')+Math.round(r.tps)+' tok/s':'—',
+      '<b class="pt-led-st '+esc(r.status)+'">● '+ledStatus(r)+'</b>'+[r.retries?'重试 '+r.retries+(r.retryDelayMs!=null?' · 耽误 '+fmtDuration(r.retryDelayMs):''):'',r.modelMismatched?'模型名差异':'',r.cacheAnomaly?.label,r.excludedCompaction?'压缩排除':''].filter(Boolean).map(b=>'<small>'+esc(b)+'</small>').join('')];
+    const tip={2:formatModelTooltip(r),4:r.t3ThreadTitle || r.nativeSessionId,6:'思考 '+fmtTokens(r.thinkingTokens),11:ttft,12:(r.durationMs ?? '—')+' ms · ≤10s 快 · 10–30s 中 · >30s 慢 · '+ttft+(r.retryDelayMs!=null?' · 重试耽误 '+fmtDuration(r.retryDelayMs):''),13:r.tpsKind==='generation'?'流式生成实测':r.tpsKind==='e2e-estimate'?'端到端耗时推算的速度下限':'暂无计时'};
     return '<tr tabindex="0" data-pt-led-row="'+i+'" class="'+(r.cacheAnomaly?'pt-row-anomaly':'')+'">'+cols.map(([,cls],j)=>'<td class="'+cls+(j===9 && r.cacheHitPercent!=null?' hit-'+(r.cacheHitPercent>=80?'high':r.cacheHitPercent>=40?'mid':'low'):'')+(j===12 && r.durationMs!=null?' duration-'+(r.durationMs<=10000?'fast':r.durationMs<=30000?'slow':'long'):'')+'" '+(j===12?'data-ttft="'+(r.ttftMs==null?'':'首字 '+fmtDuration(r.ttftMs))+'" ':'')+'title="'+esc(tip[j] ?? '')+'">'+values[j]+'</td>').join('')+'</tr>';
   }).join('');
   const quickJumps = t ? [
     t.errors ? ledBtn('jump','error',t.errors+' 失败',s.status==='error','pt-led-jump') : '',
     t.retried ? ledBtn('jump','retried',t.retried+' 重试',s.status==='retried','pt-led-jump') : '',
-    t.anomalies ? ledBtn('jump','anomaly',t.anomalies+' 掉缓存',Boolean(s.onlyAnomalies),'pt-led-jump') : ''
+    t.anomalies ? ledBtn('jump','anomaly',t.anomalies+' 掉缓存',Boolean(s.onlyAnomalies),'pt-led-jump') : '',
+    t.modelMismatches ? ledBtn('jump','modelMismatch',t.modelMismatches+' 模型名差异',Boolean(s.onlyModelMismatch),'pt-led-jump') : ''
   ].filter(Boolean).join(' · ') : '';
   const summary = t
     ? '共 <b>'+t.calls+'</b> 条请求 · '+fmtTokens(t.totalTokens)+' tokens（入 '+fmtTokens(t.inputTokens)+' / 缓 '+fmtTokens(t.cacheReadTokens)+' / 出 '+fmtTokens(t.outputTokens)+'）· 命中率 '+ledPct(t.cacheHitPercent)+(t.costUsd!=null?' · 参考费用 <span class="pt-led-cost">'+fmtUsd(t.costUsd)+'</span>':'')+(quickJumps?' · '+quickJumps:'')
@@ -6829,14 +6861,21 @@ function ledDetail(r,p,data) {
   const dt=(k,v)=>'<dt>'+k+'</dt><dd>'+esc(v ?? '—')+'</dd>';
   const multiMachine = (data?.facets?.machines?.length || 0) > 1 || Boolean(r.isRemote);
   const retryDelaySummary = r.retryDelayMs != null ? ' · 耽误 ' + fmtDuration(r.retryDelayMs) : '';
-  const pairs=[['时间',new Date(r.timestampMs).toLocaleString()],['计费时间',r.billingTsMs!=null?new Date(r.billingTsMs).toLocaleString():null],...(multiMachine?[['所属电脑',(r.machineLabel || r.machineId || '本机')+(r.isRemote?'（远端同步）':'（本机）')]]:[]),['渠道 / 账号',[r.providerDriver,r.accountId].join(' / ')],['数据来源',(ledLabels[r.sourceGroup] || '其他')+' · '+r.sourceKey],['模型 / 原始模型名',[r.modelId,r.modelRaw].join(' / ')],['推理强度 / 角色',[r.effort,r.role].filter(Boolean).join(' / ') || '—'],['所属会话',[r.t3ThreadTitle,r.t3ThreadId].filter(Boolean).join(' · ') || '—'],['原生会话 ID',r.nativeSessionId],['状态 / 重试',ledStatus(r)+' · '+r.retries+' 次重试'+retryDelaySummary],['Token 拆解',[['输入',r.inputTokens],['输出',r.outputTokens],['缓存读',r.cacheReadTokens],['缓存写',r.cacheWriteTokens],['思考',r.thinkingTokens]].map(([k,v])=>k+' '+(v??'—')).join(' · ')],['上下文窗口',(r.contextUsedTokens??'—')+' / '+(r.contextMaxTokens??'—')+' · '+ledPct(r.contextMaxTokens && r.contextUsedTokens!=null?100*r.contextUsedTokens/r.contextMaxTokens:null)],['缓存命中率',ledPct(r.cacheHitPercent)],['缓存诊断',r.cacheAnomaly?r.cacheAnomaly.reason+' · 间隔 '+fmtDuration(r.cacheAnomaly.gapMs)+' · '+ledPct(r.cacheAnomaly.prevHit)+' → '+ledPct(r.cacheAnomaly.curHit)+' · 缓存 '+r.cacheAnomaly.prevCache+' → '+r.cacheAnomaly.curCache:r.excludedCompaction?'上下文压缩已排除':'—'],['参考费用 / 缓存节省',fmtUsd(r.costUsd)+' / '+fmtUsd(r.savedUsd)],['耗时拆解','总耗时 '+fmtDuration(r.durationMs)+' · 首字 '+fmtDuration(r.ttftMs)+' · 流式生成 '+fmtDuration(r.streamingMs)+(r.retryDelayMs!=null?' · 重试耽误 '+fmtDuration(r.retryDelayMs)+'（含失败尝试与退避）':'')],['输出速度',r.tps!=null?(r.tpsEstimated?'≥':'')+r.tps+' tok/s · '+(r.tpsKind==='generation'?'流式生成实测':'端到端估算'):'—'],['请求 ID',r.id],['去重键',r.dedupeKey]];
+  const reqModelLabel = requestModelLabel(r);
+  const modelObsPairs = [
+    ['请求模型', reqModelLabel],
+    [r.providerDriver === 'codex' ? '路由目标' : '响应模型 ID', r.actualModel || missingModelLabel(r)],
+    ['统计模型', r.modelId],
+    ...(r.modelSource ? [['模型观测来源', MODEL_SOURCE_LABELS[r.modelSource] || r.modelSource]] : [])
+  ];
+  const pairs=[['时间',new Date(r.timestampMs).toLocaleString()],['计费时间',r.billingTsMs!=null?new Date(r.billingTsMs).toLocaleString():null],...(multiMachine?[['所属电脑',(r.machineLabel || r.machineId || '本机')+(r.isRemote?'（远端同步）':'（本机）')]]:[]),['渠道 / 账号',[r.providerDriver,r.accountId].join(' / ')],['数据来源',(ledLabels[r.sourceGroup] || '其他')+' · '+r.sourceKey],...modelObsPairs,['推理强度 / 角色',[r.effort,r.role].filter(Boolean).join(' / ') || '—'],['所属会话',[r.t3ThreadTitle,r.t3ThreadId].filter(Boolean).join(' · ') || '—'],['原生会话 ID',r.nativeSessionId],['状态 / 重试',ledStatus(r)+' · '+r.retries+' 次重试'+retryDelaySummary],['Token 拆解',[['输入',r.inputTokens],['输出',r.outputTokens],['缓存读',r.cacheReadTokens],['缓存写',r.cacheWriteTokens],['思考',r.thinkingTokens]].map(([k,v])=>k+' '+(v??'—')).join(' · ')],['上下文窗口',(r.contextUsedTokens??'—')+' / '+(r.contextMaxTokens??'—')+' · '+ledPct(r.contextMaxTokens && r.contextUsedTokens!=null?100*r.contextUsedTokens/r.contextMaxTokens:null)],['缓存命中率',ledPct(r.cacheHitPercent)],['缓存诊断',r.cacheAnomaly?r.cacheAnomaly.reason+' · 间隔 '+fmtDuration(r.cacheAnomaly.gapMs)+' · '+ledPct(r.cacheAnomaly.prevHit)+' → '+ledPct(r.cacheAnomaly.curHit)+' · 缓存 '+r.cacheAnomaly.prevCache+' → '+r.cacheAnomaly.curCache:r.excludedCompaction?'上下文压缩已排除':'—'],['参考费用 / 缓存节省',fmtUsd(r.costUsd)+' / '+fmtUsd(r.savedUsd)],['耗时拆解','总耗时 '+fmtDuration(r.durationMs)+' · 首字 '+fmtDuration(r.ttftMs)+' · 流式生成 '+fmtDuration(r.streamingMs)+(r.retryDelayMs!=null?' · 重试耽误 '+fmtDuration(r.retryDelayMs)+'（含失败尝试与退避）':'')],['输出速度',r.tps!=null?(r.tpsEstimated?'≥':'')+r.tps+' tok/s · '+(r.tpsKind==='generation'?'流式生成实测':'端到端估算'):'—'],['请求 ID',r.id],['去重键',r.dedupeKey]];
   const canStep=j=>Boolean(p.items[j] || (j<0 ? p.page>1 : p.page<p.totalPages));
   const step=(j,label)=>'<button class="pt-btn" data-pt-led-row="'+j+'" '+(!canStep(j)?'disabled':'')+'>'+label+'</button>';
   return '<article class="pt-led-req"><div class="pt-led-bar">'+ledBtn('back',1,'‹ 返回请求明细')+step(i-1,'← 上一条')+step(i+1,'下一条 →')+(!r.isRemote && (r.t3ThreadId || r.nativeSessionId)?errorButton('focus','前往 T3 Code 对话',{thread:r.t3ThreadId || '',native:r.nativeSessionId || '',title:r.t3ThreadTitle || session}):'')+(session?ledBtn('session',session,'筛选此会话'):'')+errorButton('copy','复制诊断摘要',{text:pairs.map(([k,v])=>k+' '+(v??'—')).concat(r.errorText || '').join('\n')})+'</div><h3>'+esc(r.modelId || r.modelRaw)+' <small class="pt-led-st '+esc(r.status)+'">● '+ledStatus(r)+(r.cacheAnomaly?.label?' · '+esc(r.cacheAnomaly.label):'')+'</small></h3><div class="pt-led-box"><dl class="pt-led-dl">'+pairs.map(([k,v])=>dt(k,v)).join('')+'</dl>'+((r.retries || r.status==='error' || r.status==='canceled')?'<h4>'+esc(ERROR_CODE_LABELS[r.errorCode] || r.errorCode || '错误信息')+'</h4><pre>'+esc(r.errorText || '未记录错误文本')+'</pre>'+(r.status==='canceled'?'':'<p>健康替代模型 · '+esc(data?.errorInsights?.healthyAlternatives?.filter(m=>m!==r.modelId).join('、') || '暂无')+'</p>'):'')+'</div></article>';
 }
 function renderRequestsViewHtml(data,s={}) {
   const row=s.detailId && data?.requests?.items?.find(r=>r.id===s.detailId);
-  return '<div class="pt-led-root">'+(row?ledDetail(row,data.requests,data):'<div class="pt-led-tools"><div data-led-controls>'+ledControls(data,s)+'</div><input type="search" class="pt-input" data-pt-filter="session" placeholder="搜索模型、账号、会话或请求 ID..." value="'+esc(s.session)+'"><button class="pt-btn" data-pt-led-export="1" '+(!data?.requests?.total?'disabled':'')+'>导出 CSV</button></div><div data-pt-requests-card>'+renderRequestsTableCardHtml(data,s)+'</div>')+'</div>';
+  return '<div class="pt-led-root">'+(row?ledDetail(row,data.requests,data):'<div class="pt-led-tools"><div data-led-controls>'+ledControls(data,s)+'</div><input type="search" class="pt-input" data-pt-filter="session" placeholder="搜索请求或响应模型、账号、会话、请求 ID..." value="'+esc(s.session)+'"><button class="pt-btn" data-pt-led-export="1" '+(!data?.requests?.total?'disabled':'')+'>导出 CSV</button></div><div data-pt-requests-card>'+renderRequestsTableCardHtml(data,s)+'</div>')+'</div>';
 }
 function fitRequestsTable(root) {
   const wrap=root.querySelector('.pt-led-wrap');if(!wrap)return;
@@ -6859,6 +6898,7 @@ function bindOverview(host,data,s,{render,openView,applyAccount}) {
       errorCode: 'all',
       status: 'all',
       onlyAnomalies: false,
+      onlyModelMismatch: false,
       day: '',
       session: '',
       detailId: '',
@@ -7001,7 +7041,7 @@ function bindLedger(host,data,s,refresh,render,download,toast) {
     if(d.ptLedBack)return back();
     if(d.ptLedExport){try{await download();}catch(err){toast(err.message);}return;}
     if(d.ptLedClear)return filter({[d.ptLedClear]:['day','requestId'].includes(d.ptLedClear)?'':'all'});
-    if(d.ptLedStatus || d.ptLedJump){let v=d.ptLedStatus || d.ptLedJump;if(d.ptLedJump && (v==='anomaly'?s.onlyAnomalies:s.status===v))v='all';return filter({status:v==='anomaly'?'all':v,onlyAnomalies:v==='anomaly'});}
+    if(d.ptLedStatus || d.ptLedJump){let v=d.ptLedStatus || d.ptLedJump;if(d.ptLedJump && (v==='anomaly'?s.onlyAnomalies:v==='modelMismatch'?s.onlyModelMismatch:s.status===v))v='all';return filter({status:(v==='anomaly'||v==='modelMismatch')?'all':v,onlyAnomalies:v==='anomaly',onlyModelMismatch:v==='modelMismatch'});}
     if(d.ptLedSource)return filter({sourceGroup:s.sourceGroup===d.ptLedSource?'all':d.ptLedSource});
     if(d.ptLedModel)return filter({model:s.model===d.ptLedModel?'all':d.ptLedModel});
     if(d.ptLedSession)return filter({session:d.ptLedSession});
@@ -8736,7 +8776,7 @@ function renderEmbeddedSettingsHtml(statusData = null, fallbackSettings = null, 
 // A previous result is safe to paint on reopen only for the same filters.
 function dashboardViewKey(state) {
   return JSON.stringify(['preset','start','end','account','machine','model','driver',
-    'status','sourceGroup','errorCode','day','requestId','session','q','onlyAnomalies',
+    'status','sourceGroup','errorCode','day','requestId','session','q','onlyAnomalies','onlyModelMismatch',
     'page','pageSize','errorSession','errorModel','includeRetried','errorOnlyToday']
     .map(k => String(state[k] ?? '')));
 }
@@ -9233,7 +9273,7 @@ async function handleErrorClick(e, state, ui) {
   if (action === 'session') state.errorSession = d.session;
   if (action === 'day') state.day = state.day === d.day ? '' : d.day;
   if (d.ptHeatmapDay) {
-    Object.assign(state,{day:d.ptHeatmapDay,preset:'all',session:'',errorSession:'',errorModel:'',errorCode:'all',model:'all',status:'all',onlyAnomalies:false});
+    Object.assign(state,{day:d.ptHeatmapDay,preset:'all',session:'',errorSession:'',errorModel:'',errorCode:'all',model:'all',status:'all',onlyAnomalies:false,onlyModelMismatch:false});
     view = state.heatmapMetric === 'errors' ? 'models' : 'requests';
     if (view === 'models') state.includeRetried = false;
   }
@@ -9243,6 +9283,7 @@ async function handleErrorClick(e, state, ui) {
     state.model = d.model || state.errorModel || 'all';
     state.session = d.session || state.errorSession || '';
     state.onlyAnomalies = false;
+    state.onlyModelMismatch = false;
     state.status = state.includeRetried === false ? 'error' : 'error_or_retried';
     if (action === 'all') Object.assign(state,{model:'all',errorCode:'all',status:'all',day:'',preset:'all'});
     if (action === 'record') Object.assign(state,{requestId:d.id,detailId:d.id,errorCode:d.code || 'all',status:'error_or_retried'});

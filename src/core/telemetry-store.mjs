@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 
-export const TELEMETRY_SCHEMA_VERSION = 5;
+export const TELEMETRY_SCHEMA_VERSION = 6;
 const MAX_SAFE_SQL_INT = Number.MAX_SAFE_INTEGER;
 const MIN_SAFE_SQL_INT = -Number.MAX_SAFE_INTEGER;
 const WORKER_REMOTE_REPLACE_THRESHOLD = 5000;
@@ -62,7 +62,7 @@ try {
     INSERT INTO requests (
       id, dedupe_key, source_key, machine_id, machine_label, is_remote,
       provider_driver, account_id, t3_thread_id, t3_thread_title,
-      native_session_id, model_id, model_raw, effort, role, timestamp_ms, billing_ts_ms,
+      native_session_id, model_id, model_raw, requested_model, actual_model, model_source, effort, role, timestamp_ms, billing_ts_ms,
       input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, thinking_tokens,
       context_used_tokens, context_max_tokens, ttft_ms, streaming_ms, duration_ms,
       tps, tps_kind, tps_estimated, cost_usd, saved_usd, status, outcome_known,
@@ -70,7 +70,7 @@ try {
     ) VALUES (
       ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?,
-      ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?, ?, ?,
@@ -93,6 +93,9 @@ try {
       native_session_id = CASE WHEN excluded.is_remote = 1 THEN excluded.native_session_id ELSE requests.native_session_id END,
       model_id = CASE WHEN excluded.is_remote = 1 THEN excluded.model_id ELSE requests.model_id END,
       model_raw = CASE WHEN excluded.is_remote = 1 THEN excluded.model_raw ELSE requests.model_raw END,
+      requested_model = CASE WHEN excluded.is_remote = 1 THEN excluded.requested_model WHEN excluded.requested_model != '' THEN excluded.requested_model ELSE requests.requested_model END,
+      actual_model = CASE WHEN excluded.is_remote = 1 THEN excluded.actual_model WHEN excluded.actual_model != '' THEN excluded.actual_model ELSE requests.actual_model END,
+      model_source = CASE WHEN excluded.is_remote = 1 THEN excluded.model_source WHEN excluded.model_source != '' THEN excluded.model_source ELSE requests.model_source END,
       effort = CASE WHEN excluded.is_remote = 1 THEN excluded.effort ELSE requests.effort END,
       role = CASE WHEN excluded.is_remote = 1 THEN excluded.role ELSE requests.role END,
       timestamp_ms = CASE WHEN excluded.is_remote = 1 THEN excluded.timestamp_ms ELSE requests.timestamp_ms END,
@@ -191,6 +194,9 @@ try {
           r.nativeSessionId,
           r.modelId,
           r.modelRaw || r.modelId,
+          r.requestedModel || '',
+          r.actualModel || '',
+          r.modelSource || '',
           r.effort || '',
           r.role || '',
           ts,
@@ -280,7 +286,7 @@ try {
 const SAFE_ROW_COLUMNS = `
   id, dedupe_key, source_key, machine_id, machine_label, is_remote,
   provider_driver, account_id, t3_thread_id, t3_thread_title,
-  native_session_id, model_id, model_raw, effort, role,
+  native_session_id, model_id, model_raw, requested_model, actual_model, model_source, effort, role,
   CASE WHEN timestamp_ms > ${MAX_SAFE_SQL_INT} OR timestamp_ms < ${MIN_SAFE_SQL_INT} THEN 0 ELSE timestamp_ms END AS safe_timestamp_ms,
   CASE WHEN billing_ts_ms > ${MAX_SAFE_SQL_INT} OR billing_ts_ms < ${MIN_SAFE_SQL_INT} THEN 0 ELSE billing_ts_ms END AS safe_billing_ts_ms,
   input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, thinking_tokens,
@@ -306,6 +312,9 @@ function mapRow(row) {
     nativeSessionId: row.native_session_id,
     modelId: row.model_id,
     modelRaw: row.model_raw,
+    requestedModel: row.requested_model || '',
+    actualModel: row.actual_model || '',
+    modelSource: row.model_source || '',
     effort: row.effort || '',
     role: row.role || '',
     timestampMs: row.safe_timestamp_ms ?? row.timestamp_ms ?? 0,
@@ -367,8 +376,8 @@ function initializeStore(db, dbPath = '') {
   const curSchemaRow = db.prepare("SELECT value FROM store_meta WHERE key = 'schema_version'").get();
   const curSchemaVersion = curSchemaRow ? Number(curSchemaRow.value) : 0;
   if (curSchemaVersion > TELEMETRY_SCHEMA_VERSION) throw new Error('Unsupported newer telemetry schema');
-  if (curSchemaVersion === 3 || curSchemaVersion === 4) {
-    // Lossless in-place migration v3/v4 -> v5: preserve indexed local requests & source_files
+  if (curSchemaVersion >= 3 && curSchemaVersion <= 5) {
+    // Lossless in-place migration v3/v4/v5 -> v6: preserve indexed local requests & source_files
     // so upgrading never forces a 30s+ full rescan on startup.
     const existingCols = new Set(db.prepare('PRAGMA table_info(requests)').all().map(c => c.name));
     if (existingCols.size > 0) {
@@ -376,6 +385,9 @@ function initializeStore(db, dbPath = '') {
       if (!existingCols.has('machine_label')) db.exec("ALTER TABLE requests ADD COLUMN machine_label TEXT NOT NULL DEFAULT ''");
       if (!existingCols.has('is_remote')) db.exec('ALTER TABLE requests ADD COLUMN is_remote INTEGER NOT NULL DEFAULT 0');
       if (!existingCols.has('retry_delay_ms')) db.exec('ALTER TABLE requests ADD COLUMN retry_delay_ms INTEGER');
+      if (!existingCols.has('requested_model')) db.exec("ALTER TABLE requests ADD COLUMN requested_model TEXT NOT NULL DEFAULT ''");
+      if (!existingCols.has('actual_model')) db.exec("ALTER TABLE requests ADD COLUMN actual_model TEXT NOT NULL DEFAULT ''");
+      if (!existingCols.has('model_source')) db.exec("ALTER TABLE requests ADD COLUMN model_source TEXT NOT NULL DEFAULT ''");
     }
     db.prepare("INSERT INTO store_meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(String(TELEMETRY_SCHEMA_VERSION));
@@ -410,6 +422,9 @@ function initializeStore(db, dbPath = '') {
       native_session_id TEXT NOT NULL,
       model_id TEXT NOT NULL,
       model_raw TEXT NOT NULL,
+      requested_model TEXT NOT NULL DEFAULT '',
+      actual_model TEXT NOT NULL DEFAULT '',
+      model_source TEXT NOT NULL DEFAULT '',
       effort TEXT,
       role TEXT,
       timestamp_ms INTEGER NOT NULL,
@@ -575,7 +590,7 @@ function initializeStore(db, dbPath = '') {
     INSERT INTO requests (
       id, dedupe_key, source_key, machine_id, machine_label, is_remote,
       provider_driver, account_id, t3_thread_id, t3_thread_title,
-      native_session_id, model_id, model_raw, effort, role, timestamp_ms, billing_ts_ms,
+      native_session_id, model_id, model_raw, requested_model, actual_model, model_source, effort, role, timestamp_ms, billing_ts_ms,
       input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, thinking_tokens,
       context_used_tokens, context_max_tokens, ttft_ms, streaming_ms, duration_ms,
       tps, tps_kind, tps_estimated, cost_usd, saved_usd, status, outcome_known,
@@ -583,7 +598,7 @@ function initializeStore(db, dbPath = '') {
     ) VALUES (
       ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?,
-      ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?, ?, ?,
@@ -607,6 +622,9 @@ function initializeStore(db, dbPath = '') {
       native_session_id = CASE WHEN excluded.is_remote = 1 THEN excluded.native_session_id ELSE requests.native_session_id END,
       model_id = CASE WHEN excluded.is_remote = 1 THEN excluded.model_id ELSE requests.model_id END,
       model_raw = CASE WHEN excluded.is_remote = 1 THEN excluded.model_raw ELSE requests.model_raw END,
+      requested_model = CASE WHEN excluded.is_remote = 1 THEN excluded.requested_model WHEN excluded.requested_model != '' THEN excluded.requested_model ELSE requests.requested_model END,
+      actual_model = CASE WHEN excluded.is_remote = 1 THEN excluded.actual_model WHEN excluded.actual_model != '' THEN excluded.actual_model ELSE requests.actual_model END,
+      model_source = CASE WHEN excluded.is_remote = 1 THEN excluded.model_source WHEN excluded.model_source != '' THEN excluded.model_source ELSE requests.model_source END,
       effort = CASE WHEN excluded.is_remote = 1 THEN excluded.effort ELSE requests.effort END,
       role = CASE WHEN excluded.is_remote = 1 THEN excluded.role ELSE requests.role END,
       timestamp_ms = CASE WHEN excluded.is_remote = 1 THEN excluded.timestamp_ms ELSE requests.timestamp_ms END,
@@ -885,6 +903,9 @@ function initializeStore(db, dbPath = '') {
           r.nativeSessionId,
           r.modelId,
           r.modelRaw || r.modelId,
+          r.requestedModel || '',
+          r.actualModel || '',
+          r.modelSource || '',
           r.effort || '',
           r.role || '',
           ts,
@@ -1051,6 +1072,9 @@ function initializeStore(db, dbPath = '') {
             r.nativeSessionId,
             r.modelId,
             r.modelRaw || r.modelId,
+            r.requestedModel || '',
+            r.actualModel || '',
+            r.modelSource || '',
             r.effort || '',
             r.role || '',
             ts,

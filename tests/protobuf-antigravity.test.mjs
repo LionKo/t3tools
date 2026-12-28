@@ -10,6 +10,7 @@ import { createTelemetryStore } from '../src/core/telemetry-store.mjs';
 import { createPricingResolver } from '../src/core/pricing.mjs';
 import { ProtobufDecodeError } from '../src/core/protobuf.mjs';
 import { antigravityInstanceHash } from '../src/core/paths.mjs';
+import { isModelMismatch } from '../src/analytics/request-ledger.mjs';
 
 function encodeVarint(val) {
   let n = BigInt(val);
@@ -457,6 +458,110 @@ test('antigravity readLiveContext exposes category children, TTFT series, contex
     assert.equal(liveCtx.sessionStats.lastCompaction.beforeTokens, 120_000);
     assert.equal(liveCtx.sessionStats.lastCompaction.afterTokens, 40_000);
     assert.equal(liveCtx.sessionStats.lastCompaction.freedTokens, 80_000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity separates requested model (chat.21) and server-returned actual model (chat.19) without false-positive mismatches', () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3tools-agy-realmodel-'));
+  try {
+    const hash = antigravityInstanceHash('antigravity');
+    const convDir = join(dir, hash, 'antigravity-acp', 'conversations');
+    mkdirSync(convDir, { recursive: true });
+    const dbPath = join(convDir, 'conv-models.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);');
+
+    const makeGen = ({ reqId, displayModel, serverModel = '', err = '' }) => {
+      const usage = Buffer.concat([pbVarint(2, 1000), pbVarint(3, 200), pbVarint(5, 500)]);
+      const parts = [
+        pbBytes(4, usage),
+        pbBytes(20, Buffer.concat([pbBytes(1, 'request_id'), pbBytes(2, reqId)])),
+        pbBytes(21, displayModel)
+      ];
+      if (serverModel) parts.push(pbBytes(19, serverModel));
+      const genParts = [pbBytes(1, Buffer.concat(parts)), pbVarint(2, 1)];
+      if (err) genParts.push(pbBytes(5, err));
+      return Buffer.concat(genParts);
+    };
+
+    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, makeGen({
+      reqId: 'req-neon-ok',
+      displayModel: 'Gemini Neon (High)',
+      serverModel: 'gemini-4-neon'
+    }));
+    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(1, makeGen({
+      reqId: 'req-hydrogen-ok',
+      displayModel: 'Gemini 4 Hydrogen (High)',
+      serverModel: 'gemini-4-hydrogen-tiered-high'
+    }));
+    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(2, makeGen({
+      reqId: 'req-routed-flash',
+      displayModel: 'Gemini 4 Hydrogen (Orchestrator)',
+      serverModel: 'gemini-flash-worker-agy'
+    }));
+    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(3, makeGen({
+      reqId: 'req-failed-no-resp',
+      displayModel: 'Gemini 4 Neon (High)',
+      serverModel: '',
+      err: 'transport error (NotFound, HTTP 404)'
+    }));
+    for (const [i, suffix] of ['b', 's'].entries()) {
+      db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(4 + i, makeGen({
+        reqId: 'req-neon-' + suffix,
+        displayModel: 'Gemini Neon (XHigh)',
+        serverModel: 'gemini-4-neon-' + suffix
+      }));
+    }
+    const responseOnly = decodeAntigravityGeneration(pbBytes(1, pbBytes(19, 'gemini-4-neon-s')));
+    assert.equal(responseOnly.requestedModel, '');
+    assert.equal(responseOnly.actualModel, 'gemini-4-neon-s');
+    assert.equal(isModelMismatch(responseOnly), false);
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(1, 15, pbBytes(1, pbDuration(1796000000000)));
+    db.close();
+
+    const store = createTelemetryStore(':memory:');
+    const adapter = createAntigravityAdapter({
+      paths: { t3AntigravityProvidersDir: dir },
+      store,
+      pricing: createPricingResolver(),
+      t3State: { readProviderInstances: () => new Map(), readThreadIndex: () => ({ nativeToThread: new Map() }) }
+    });
+    adapter.syncAll();
+
+    const byId = new Map(store.listAllRequests().map(r => [r.id, r]));
+
+    const neon = byId.get('req-neon-ok');
+    assert.equal(neon.requestedModel, 'Gemini Neon (High)');
+    assert.equal(neon.actualModel, 'gemini-4-neon');
+    assert.equal(neon.modelSource, 'agy-gen-metadata');
+    assert.equal(isModelMismatch(neon), false);
+    for (const suffix of ['b', 's']) {
+      const variant = byId.get('req-neon-' + suffix);
+      assert.equal(variant.requestedModel, 'Gemini Neon (XHigh)');
+      assert.equal(variant.actualModel, 'gemini-4-neon-' + suffix);
+      assert.equal(isModelMismatch(variant), true);
+    }
+
+    const hydro = byId.get('req-hydrogen-ok');
+    assert.equal(hydro.requestedModel, 'Gemini 4 Hydrogen (High)');
+    assert.equal(hydro.actualModel, 'gemini-4-hydrogen-tiered-high');
+    assert.equal(isModelMismatch(hydro), false);
+
+    const routed = byId.get('req-routed-flash');
+    assert.equal(routed.requestedModel, 'Gemini 4 Hydrogen (Orchestrator)');
+    assert.equal(routed.actualModel, 'gemini-flash-worker-agy');
+    assert.equal(routed.modelSource, 'agy-gen-metadata');
+    assert.equal(isModelMismatch(routed), true);
+
+    const failed = byId.get('req-failed-no-resp');
+    assert.equal(failed.requestedModel, 'Gemini 4 Neon (High)');
+    assert.equal(failed.actualModel, '');
+    assert.equal(failed.modelSource, '');
+    assert.equal(isModelMismatch(failed), false);
+
+    store.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

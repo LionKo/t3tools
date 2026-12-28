@@ -826,6 +826,7 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
       (query.status && query.status !== 'all') ||
       (query.errorCode && query.errorCode !== 'all') ||
       [true, 'true', '1'].includes(query.onlyAnomalies) ||
+      [true, 'true', '1'].includes(query.onlyModelMismatch) ||
       String(query.session || query.q || '').trim() ||
       query.day ||
       query.requestId

@@ -3,7 +3,7 @@ import { formatLocalDay } from '../analytics/heatmap-health.mjs';
 
 const defaults = {
   account: 'all', machine: 'all', model: 'all', driver: 'all', status: 'all',
-  sourceGroup: 'all', errorCode: 'all', onlyAnomalies: 'false', page: '1', pageSize: '50'
+  sourceGroup: 'all', errorCode: 'all', onlyAnomalies: 'false', onlyModelMismatch: 'false', page: '1', pageSize: '50'
 };
 const fields = [...Object.keys(defaults), 'preset', 'start', 'end', 'session', 'q',
   'day', 'requestId', 'errorSession', 'errorModel', 'includeRetried', 'errorOnlyToday'];

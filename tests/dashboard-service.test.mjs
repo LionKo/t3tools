@@ -11,7 +11,7 @@ test('snapshot identity includes filters and local day, independent of display s
   const day = new Date(2026, 11, 12, 12).getTime();
   const key = (q, now = day) => dashboardKey(q, 'weeklyQuota', now);
   assert.equal(key({}), key({ account:'all', page:'1', onlyAnomalies:false, tab:'requests', force:true }));
-  for (const field of ['account','machine','model','preset','session','day','onlyAnomalies','errorSession','errorModel','includeRetried','sourceGroup','page']) {
+  for (const field of ['account','machine','model','preset','session','day','onlyAnomalies','onlyModelMismatch','errorSession','errorModel','includeRetried','sourceGroup','page']) {
     assert.notEqual(key({}), key({[field]:'different'}));
   }
   assert.notEqual(key({}), key({}, day + 86400000));

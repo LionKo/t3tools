@@ -342,3 +342,28 @@ test('createCodexAdapter scans archived_sessions (.jsonl and .jsonl.zst), surviv
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('parseCodexRolloutContent captures native model_reroute events without proxy', () => {
+  const lines = [
+    JSON.stringify({ timestamp: '2026-12-20T10:00:00.000Z', type: 'session_meta', payload: { id: '01a20000-0000-7000-8000-000000000001' } }),
+    JSON.stringify({ timestamp: '2026-12-20T10:00:01.000Z', type: 'turn_context', payload: { turn_id: 'turn-1', model: 'gpt-6.3-astra', effort: 'high' } }),
+    JSON.stringify({ timestamp: '2026-12-20T10:00:02.000Z', type: 'event_msg', payload: { type: 'model_reroute', turn_id: 'turn-1', from_model: 'gpt-6.3-astra', to_model: 'gpt-5.6-luna' } }),
+    JSON.stringify({
+      timestamp: '2026-12-20T10:00:03.000Z',
+      type: 'token_usage_record',
+      payload: {
+        thread_id: '01a20000-0000-7000-8000-000000000001',
+        turn_id: 'turn-1',
+        response_id: 'resp_reroute_1',
+        model: 'gpt-5.6-luna',
+        usage: { input_tokens: 1000, cached_input_tokens: 500, cache_write_input_tokens: 0, output_tokens: 120, reasoning_output_tokens: 20 }
+      }
+    })
+  ].join('\n');
+
+  const parsed = parseCodexRolloutContent(lines, { filePath: 'rollout-01a20000-0000-7000-8000-000000000001.jsonl' });
+  assert.equal(parsed.requests.length, 1);
+  assert.equal(parsed.requests[0].requestedModel, 'gpt-6.3-astra');
+  assert.equal(parsed.requests[0].actualModel, 'gpt-5.6-luna');
+  assert.equal(parsed.requests[0].modelSource, 'rollout-reroute');
+});

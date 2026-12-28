@@ -95,6 +95,7 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
   const fileIdMatch = filePath.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/i);
   let nativeThreadId = fileIdMatch?.[1] || '';
   let currentModel = 'codex';
+  let currentRequestedModel = '';
   let currentEffort = '';
   let currentTurnId = '';
   let lastContextWindow = null;
@@ -103,6 +104,7 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
   const rateLimitMap = new Map();
   const seenResponseIds = new Set();
   const turnTtft = new Map();
+  const turnReroute = new Map();
   const rawEvents = [];
 
   // Pass 1: Extract ordered raw events without corrupting timing/retry state on paired duplicates
@@ -130,8 +132,24 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
       continue;
     }
 
+    if (obj.type === 'event_msg' && obj.payload?.type === 'model_reroute') {
+      const fromModel = String(obj.payload.from_model || currentRequestedModel || currentModel || '').trim();
+      const toModel = String(obj.payload.to_model || '').trim();
+      const rerouteTurnId = String(obj.payload.turn_id || currentTurnId || '').trim();
+      if (toModel) {
+        if (rerouteTurnId) {
+          turnReroute.set(rerouteTurnId, { fromModel, toModel });
+        }
+        currentModel = toModel;
+      }
+      continue;
+    }
+
     if (obj.type === 'turn_context' && obj.payload) {
-      if (obj.payload.model) currentModel = String(obj.payload.model);
+      if (obj.payload.model) {
+        currentModel = String(obj.payload.model);
+        currentRequestedModel = currentModel;
+      }
       if (obj.payload.turn_id) currentTurnId = String(obj.payload.turn_id);
       const eff = obj.payload.collaboration_mode?.settings?.reasoning_effort || obj.payload.reasoning_effort || '';
       if (eff) currentEffort = String(eff);
@@ -161,6 +179,7 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
         kind: 'ledger',
         tsMs: Number.isFinite(tsMs) ? tsMs : Date.now(),
         model: currentModel,
+        requestedModel: currentRequestedModel || currentModel,
         turnId: String(p.turn_id || currentTurnId || ''),
         effort: currentEffort,
         originThreadId,
@@ -196,6 +215,7 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
         kind: 'legacy',
         tsMs: Number.isFinite(tsMs) ? tsMs : Date.now(),
         model: currentModel,
+        requestedModel: currentRequestedModel || currentModel,
         turnId: currentTurnId,
         effort: currentEffort,
         originThreadId: nativeThreadId,
@@ -404,6 +424,11 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
         ? turnTtft.get(ev.turnId) ?? null : null;
       if (ttftMs != null) turnTtft.delete(ev.turnId);
 
+      const reroute = ev.turnId ? turnReroute.get(ev.turnId) : null;
+      const requestedModel = String(reroute?.fromModel || ev.requestedModel || ev.model || '').trim();
+      const actualModel = String(reroute?.toModel || '').trim();
+      const modelSource = reroute?.toModel ? 'rollout-reroute' : '';
+
       requests.push({
         id,
         dedupeKey,
@@ -415,6 +440,9 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
         turnId: ev.turnId || '',
         modelId: norm.id,
         modelRaw: ev.model,
+        requestedModel,
+        actualModel,
+        modelSource,
         effort: ev.effort || norm.effort,
         role: '',
         timestampMs,

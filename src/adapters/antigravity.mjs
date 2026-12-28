@@ -16,7 +16,7 @@ import { isUserCanceledError } from '../analytics/error-alerts.mjs';
 
 export { isUserCanceledError };
 
-const ANTIGRAVITY_PARSE_VERSION = 'v4';
+const ANTIGRAVITY_PARSE_VERSION = 'v6';
 
 function dbStamp(dbPath) {
   return ANTIGRAVITY_PARSE_VERSION + '|' + [dbPath, `${dbPath}-wal`].map(p => {
@@ -80,11 +80,14 @@ export function decodeAntigravityGeneration(bytes) {
 
   let requestId = '';
   let lastStepIndex = null;
+  let modelEnumName = '';
   for (const rawEntry of chat.get(20) || []) {
     const entry = decodeFields(rawEntry);
     const key = stringField(entry, 1);
     if (key === 'request_id') {
       requestId = stringField(entry, 2);
+    } else if (key === 'model_enum') {
+      modelEnumName = stringField(entry, 2);
     } else if (key === 'last_step_index') {
       const parsedIdx = Number(stringField(entry, 2));
       if (Number.isInteger(parsedIdx) && parsedIdx >= 0) {
@@ -125,13 +128,21 @@ export function decodeAntigravityGeneration(bytes) {
     return { errorText, backoffMs };
   });
 
+  const displayModel = stringField(chat, 21);
+  // ChatModelMetadata.response_model is the reported ID, including any variant suffix.
+  // The display label and model_enum cannot establish a response ID (or vice versa).
+  const actualModel = stringField(chat, 19);
+
   return {
     executionId: stringField(generation, 4),
     error: stringField(generation, 5),
     stepIndices: decodePackedVarints(generation.get(2) || []),
     lastStepIndex,
-    modelRaw: stringField(chat, 21) || stringField(chat, 19),
+    modelRaw: displayModel || actualModel,
+    requestedModel: displayModel,
+    actualModel,
     modelEnum,
+    modelEnumName,
     executionModelEnum,
     role: executionModelEnum ? (modelEnum === executionModelEnum ? 'execution' : 'planner') : '',
     providerInputTokens: hasProviderUsage ? inputTokens + cacheReadTokens : null,
@@ -574,6 +585,9 @@ export function createAntigravityAdapter({ paths, store, pricing, t3State }) {
             nativeSessionId,
             modelId: norm.id,
             modelRaw: g.modelRaw || norm.displayName,
+            requestedModel: g.requestedModel,
+            actualModel: g.actualModel || '',
+            modelSource: g.actualModel ? 'agy-gen-metadata' : '',
             effort: norm.effort,
             role,
             timestampMs,

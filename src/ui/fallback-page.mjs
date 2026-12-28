@@ -615,6 +615,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         status: 'all',
         session: '',
         onlyAnomalies: false,
+        onlyModelMismatch: false,
         heatmapMetric: initialHeatmapMetric,
         quotaDriver: 'all',
         quotaSort: 'remaining',
@@ -2056,6 +2057,7 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
             errorCode: 'all',
             status: 'all',
             onlyAnomalies: false,
+            onlyModelMismatch: false,
             day: '',
             session: '',
             detailId: '',
@@ -2253,9 +2255,9 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         if (!el) return;
         const k = el.getAttribute('data-pt-filter');
     if (k === 'session') return;
-        state[k] = (k === 'onlyAnomalies' || k === 'includeRetried' || k === 'errorOnlyToday') ? Boolean(el.checked) : el.value;
+        state[k] = (k === 'onlyAnomalies' || k === 'onlyModelMismatch' || k === 'includeRetried' || k === 'errorOnlyToday') ? Boolean(el.checked) : el.value;
         state.page = 1;
-        const partial = activeView === 'requests' && (k === 'model' || k === 'status' || k === 'errorCode' || k === 'onlyAnomalies');
+        const partial = activeView === 'requests' && (k === 'model' || k === 'status' || k === 'errorCode' || k === 'onlyAnomalies' || k === 'onlyModelMismatch');
         fetchDash({ partialRequestsOnly: partial });
       });
 

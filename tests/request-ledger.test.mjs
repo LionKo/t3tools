@@ -44,6 +44,27 @@ test('dimension and day filters preserve sibling rankings, sources and temporal 
   assert.equal(sourceGroup('custom'),'other');
   assert.deepEqual(build({onlyAnomalies:true}).filtered.map(r=>r.id),['a']);
 });
+test('response model suffixes survive search, CSV, list and detail without implying a verified backend', () => {
+  const base = {...rows[0], modelId:'gemini-4-neon', modelRaw:'Gemini Neon (High)', requestedModel:'Gemini Neon (High)'};
+  const history = ['gemini-4-neon', 'gemini-4-neon-s', ''].map((actualModel, i) => ({
+    ...base, id:'route-' + i, actualModel, modelSource:actualModel ? 'agy-gen-metadata' : '', isRemote:!actualModel
+  }));
+  const {filtered, ledger} = buildRequestLedger(history, range, {}, diag);
+  assert.equal(ledger.totals.observedModels, 2);
+  assert.equal(ledger.totals.modelMismatches, 1);
+  const csv = buildRequestLedger(history, range, {session:'NEON-S'}, diag, true);
+  assert.equal(csv.rowsCount, 1);
+  assert.match(csv.csv, /"gemini-4-neon-s"/);
+  const src = readFileSync(new URL('../src/ui/shared-views.js', import.meta.url), 'utf8');
+  const render = new Function(src + ';return renderRequestsViewHtml')();
+  const data = {requestsLedger:ledger, requests:{items:filtered,total:3,page:1,pageSize:50,totalPages:1}};
+  const list = render(data);
+  assert.match(list, /class="pt-response-model">gemini-4-neon-s<\/span>/);
+  assert.match(list, /同步记录未提供/);
+  assert.doesNotMatch(list, /实测一致|模型切换/);
+  assert.match(render(data, {detailId:'route-1'}), /响应模型 ID<\/dt><dd>gemini-4-neon-s/);
+  assert.doesNotMatch(render(data, {detailId:'route-2'}), /失败或中断/);
+});
 test('engine paginates independently of ledger and CSV totals', () => {
   const history = Array.from({length:121}, (_,i)=>({...rows[i%5],id:'request-'+i,nativeSessionId:'session'}));
   const engine = createAnalyticsEngine({
@@ -51,6 +72,7 @@ test('engine paginates independently of ledger and CSV totals', () => {
     t3State:{},antigravityAdapter:{},codexAdapter:{},quotaAdapter:{readAllQuotas:()=>({flatWindows:[]})}
   });
   history[0].accountId = '__proto__';
+  history[0].actualModel = 'gemini-4-neon-b';
   const q={preset:'all',page:3,pageSize:50};
   const data=engine.getDashboardData(q,{now:start+2*day});
   assert.equal(data.accountUsage.__proto__.requests,1);
@@ -59,6 +81,9 @@ test('engine paginates independently of ledger and CSV totals', () => {
   assert.equal(data.requests.items.length,21);assert.equal(data.requests.totalPages,3);
   assert.equal(data.requestsLedger.totals.calls,121);assert.equal(data.requestsLedger.bucket,'week');
   assert.equal(data.overviewLedger.totals.calls,121);
+  const mismatches = engine.getDashboardData({...q,onlyModelMismatch:'true'},{now:start+2*day});
+  assert.equal(mismatches.requestsLedger.totals.calls,1);
+  assert.equal(mismatches.overviewLedger.totals.calls,121);
   // Request-tab filters (model/status/onlyAnomalies) narrow requestsLedger without polluting overviewLedger
   const filteredDash = engine.getDashboardData({ ...q, model: 'beta', status: 'error' }, { now: start + 2 * day });
   assert.equal(filteredDash.overviewLedger.totals.calls, 121);
