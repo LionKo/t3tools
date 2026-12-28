@@ -79,16 +79,19 @@ function Resolve-PortableNodeExe {
       }
     }
 
-    $extractTarget = Join-Path $cacheDir "extract-$NodeVersion"
-    if (Test-Path -LiteralPath $extractTarget) { Remove-Item -LiteralPath $extractTarget -Recurse -Force }
-    Expand-Archive -LiteralPath $cachedZip -DestinationPath $extractTarget -Force
-    $extractedNode = Join-Path $extractTarget "node-v$NodeVersion-win-x64\node.exe"
-    if (-not (Test-Path -LiteralPath $extractedNode)) {
-      throw "解压后的 Node.js 包中未找到 node.exe"
+    # Only node.exe is shipped. Stage it outside the cache until extraction succeeds.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $extractedNode = Join-Path $workDir 'node.exe'
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($cachedZip)
+    try {
+      $entry = $archive.GetEntry("node-v$NodeVersion-win-x64/node.exe")
+      if (-not $entry) { throw "Node.js 包中未找到 node.exe" }
+      [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $extractedNode)
+    } finally {
+      $archive.Dispose()
     }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $cachedNode) | Out-Null
-    Copy-Item -LiteralPath $extractedNode -Destination $cachedNode -Force
-    Remove-Item -LiteralPath $extractTarget -Recurse -Force -ErrorAction SilentlyContinue
+    Move-Item -LiteralPath $extractedNode -Destination $cachedNode -Force
   }
 
   return $cachedNode

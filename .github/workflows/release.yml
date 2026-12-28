@@ -11,7 +11,7 @@ on:
         required: false
         default: ''
       notes:
-        description: 'Optional release notes summary for latest.json'
+        description: 'Optional summary for latest.json and the GitHub release'
         required: false
         default: ''
       prerelease:
@@ -20,26 +20,39 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-publish
   cancel-in-progress: false
 
 jobs:
-  build-and-release:
+  build:
     runs-on: windows-latest
+    env:
+      NODE_VERSION: '22.16.0'
+      # win-x64/node.exe in https://nodejs.org/dist/v22.16.0/SHASUMS256.txt
+      NODE_EXE_SHA256: c5ff4c736112dd483c750fd4149d30c8a116db1a49b8b3ec88be4b65e6c86c19
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      tag_exists: ${{ steps.ver.outputs.tag_exists }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      hashes: ${{ steps.verify.outputs.hashes }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '22.16.0'
+          node-version: ${{ env.NODE_VERSION }}
+          architecture: x64
 
       - name: Resolve and verify version
         id: ver
@@ -128,13 +141,18 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
+          $nodeExe = Get-Command node.exe -CommandType Application | Select-Object -First 1 -ExpandProperty Source
+          if ((Get-FileHash -LiteralPath $nodeExe -Algorithm SHA256).Hash -ne $env:NODE_EXE_SHA256) {
+            throw "Unexpected Node.js $env:NODE_VERSION win-x64 binary: $nodeExe"
+          }
           powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 `
             -Version "$env:RELEASE_VERSION" `
-            -NodeVersion "22.16.0" `
+            -NodeExePath "$nodeExe" `
             -RepoSlug "${{ github.repository }}" `
             -NotesFile "dist/release-notes.txt"
 
       - name: Verify release artifacts & checksums
+        id: verify
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
@@ -178,24 +196,61 @@ jobs:
           $doctor = ($doctorRaw -join "`n") | ConvertFrom-Json
           if ($doctor.version -ne $ver) { throw "Doctor reported version $($doctor.version) != $ver" }
           if (-not $doctor.nodeOk) { throw "Doctor reported nodeOk=false for bundled Node ($($doctor.nodeVersion))" }
+          if ($doctor.nodeVersion -ne "v$env:NODE_VERSION") { throw "Unexpected bundled Node version: $($doctor.nodeVersion)" }
           Write-Host "Verified doctor JSON: version=$($doctor.version), node=$($doctor.nodeVersion)"
+          $hashes = @{}
+          foreach ($file in $required) {
+            $hashes[(Split-Path -Leaf $file)] = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+          }
+          "hashes=$($hashes | ConvertTo-Json -Compress)" >> $env:GITHUB_OUTPUT
 
       - name: Upload verified build artifacts (for retry/audit)
+        id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: t3tools-release-v${{ steps.ver.outputs.version }}
+          name: t3tools-release-v${{ steps.ver.outputs.version }}-${{ github.run_attempt }}
           path: dist/release/*
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 14
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # A publish-only rerun gets the original build's ID, even when run_attempt changes.
+      - name: Download verified release
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          merge-multiple: true
+          path: dist/release
+
+      - name: Verify downloaded files against the build
+        shell: pwsh
+        env:
+          RELEASE_HASHES: ${{ needs.build.outputs.hashes }}
+        run: |
+          $hashes = $env:RELEASE_HASHES | ConvertFrom-Json -AsHashtable
+          $files = @(Get-ChildItem -LiteralPath dist/release -File)
+          if ($hashes.Count -ne 5 -or $files.Count -ne 5) { throw 'Expected five release files' }
+          foreach ($file in $files) {
+            if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $hashes[$file.Name]) {
+              throw "Downloaded release file differs from build: $($file.Name)"
+            }
+          }
 
       - name: Publish GitHub Release (Draft-First Atomic)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
-          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
-          TAG_EXISTS: ${{ steps.ver.outputs.tag_exists }}
-          IS_PRERELEASE: ${{ steps.ver.outputs.prerelease }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          TAG_EXISTS: ${{ needs.build.outputs.tag_exists }}
+          IS_PRERELEASE: ${{ needs.build.outputs.prerelease }}
           BUILD_SHA: ${{ github.sha }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -224,6 +279,17 @@ jobs:
             return ($json | ConvertFrom-Json)
           }
 
+          # A retry may be days after the build. Recheck the tag before changing a draft.
+          $refs = gh api "repos/$env:GH_REPO/git/matching-refs/tags/$tag" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "Could not check tag $tag" }
+          $hasTag = $refs.ref -contains "refs/tags/$tag"
+          if ($hasTag) {
+            $sha = gh api "repos/$env:GH_REPO/commits/$tag" --jq .sha
+            if ($LASTEXITCODE -ne 0 -or $sha -ne $env:BUILD_SHA) { throw "Tag $tag no longer matches the build" }
+          } elseif ($env:TAG_EXISTS -eq 'true') {
+            throw "Tag $tag was removed after the build"
+          }
+
           # 1. Never silently clobber an already-published release (prevents broken latest.json / hash mismatch)
           $existing = Get-ReleaseInfo $tag
           if ($existing -and -not $existing.isDraft) {
@@ -232,8 +298,9 @@ jobs:
 
           # 2. Create draft release if it does not exist (re-checks on retry after timeout)
           if (-not $existing) {
-            $createArgs = @('release', 'create', $tag, '--draft', '--title', "T3Tools $tag", '--generate-notes')
-            if ($env:TAG_EXISTS -eq 'true') {
+            $notes = (Get-Content -LiteralPath dist/release/latest.json -Raw | ConvertFrom-Json).notes
+            $createArgs = @('release', 'create', $tag, '--draft', '--title', "T3Tools $tag", '--generate-notes', "--notes=$notes")
+            if ($hasTag) {
               $createArgs += '--verify-tag'
             } else {
               $createArgs += @('--target', $env:BUILD_SHA)
@@ -247,9 +314,11 @@ jobs:
               }
               & gh @createArgs
             }
+            $existing = Get-ReleaseInfo $tag
           }
+          if (-not $existing.isDraft) { throw "No writable draft for $tag" }
 
-          # 3. Upload all assets to the draft release
+          # 3. Only skip an upload when GitHub supplies a matching content digest.
           $assets = @(
             "dist/release/T3Tools-Setup-v$ver-win-x64.exe",
             "dist/release/T3Tools-v$ver-win-x64-portable.zip",
@@ -259,6 +328,12 @@ jobs:
           )
           foreach ($asset in $assets) {
             if (-not (Test-Path -LiteralPath $asset)) { throw "Missing asset: $asset" }
+            $name = Split-Path -Leaf $asset
+            $prior = $existing.assets | Where-Object name -eq $name | Select-Object -First 1
+            if ($prior.state -eq 'uploaded' -and $prior.digest -eq "sha256:$((Get-FileHash -LiteralPath $asset).Hash)") {
+              Write-Host "Already uploaded: $name"
+              continue
+            }
             Invoke-WithRetry "Upload $asset" {
               & gh release upload $tag $asset --clobber
             }
@@ -266,7 +341,7 @@ jobs:
 
           # 4. Verify all expected assets & exact sizes are present on the draft before publishing
           $draftState = Get-ReleaseInfo $tag
-          if (-not $draftState) { throw "Could not inspect draft release $tag before publishing" }
+          if (-not $draftState.isDraft) { throw "Could not confirm draft release $tag before publishing" }
           foreach ($asset in $assets) {
             $fileName = Split-Path -Leaf $asset
             $expectedSize = (Get-Item -LiteralPath $asset).Length
@@ -274,6 +349,9 @@ jobs:
             if (-not $uploaded) { throw "Uploaded asset missing on draft: $fileName" }
             if ([long]$uploaded.size -ne [long]$expectedSize) {
               throw "Uploaded asset size mismatch for ${fileName}: $($uploaded.size) != $expectedSize"
+            }
+            if ($uploaded.digest -and $uploaded.digest -ne "sha256:$((Get-FileHash -LiteralPath $asset).Hash)") {
+              throw "Uploaded asset digest mismatch for $fileName"
             }
           }
 

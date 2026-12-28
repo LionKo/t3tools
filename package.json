@@ -20,6 +20,7 @@
     "patch-debug": "node ./bin/t3tools.mjs patch-debug",
     "install-launcher": "node ./bin/t3tools.mjs install",
     "uninstall-launcher": "node ./bin/t3tools.mjs uninstall",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:release": "node --test --test-name-pattern=\"^(release workflow|assembled client bundle|isAllowedUpdateUrl|createAppUpdater)\" tests/release-workflow.test.mjs tests/integration.test.mjs tests/app-updater.test.mjs"
   }
 }

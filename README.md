@@ -81,9 +81,16 @@ node bin/t3tools.mjs doctor            # 环境、进程与数据源一键诊断
 node bin/t3tools.mjs status            # 查看守护进程与 CDP 挂载状态
 node bin/t3tools.mjs snapshot          # 命令行预览当前会话与本周统计
 node --test tests/*.test.mjs           # 运行全部测试
+npm run test:release                  # 本地快速检查发布流程、更新器和界面打包
 powershell -ExecutionPolicy Bypass -File .\scripts\build-tray.ps1      # 编译 T3Tools.exe
 powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1   # 本地构建 Release
 powershell -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1       # 无损还原并卸载
 ```
 
 </details>
+
+### 发布与失败重试
+
+1. 本地运行 `npm run test:release` 及本次修改涉及的测试。更新 `package.json` 版本后，推送相同版本的 `vX.Y.Z` 标签。也可手动运行 Release 工作流，在 `notes` 中填写更新摘要，创建草稿时会一并写入。
+2. Windows 上的 `build` 任务运行全量测试，复用已校验的 Node.js，构建并验证安装包、便携版和增量包。升级 Node.js 时同步更新工作流的 `NODE_VERSION` 和官方 `SHASUMS256.txt` 中 `win-x64/node.exe` 的 `NODE_EXE_SHA256`。
+3. 如果只有 `publish` 失败，在原工作流运行页选择 **Re-run failed jobs**。发布任务按原构建的产物 ID 取回五个文件，重新校验 SHA-256 后继续发布草稿。产物保留 14 天，过期或被删除后需选择 **Re-run all jobs** 重新构建。已公开的版本不会被覆盖。
