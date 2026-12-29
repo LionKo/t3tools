@@ -509,9 +509,9 @@ const PT_SHARED_CSS = `
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   height: 20px;
-  padding: 0 6px;
+  padding: 0 4px;
   border-radius: 5px;
   white-space: nowrap;
   color: color-mix(in srgb, var(--pt-fg, #f3f4f6) 86%, transparent);
@@ -544,7 +544,13 @@ const PT_SHARED_CSS = `
   font-size: 11.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
+  text-align: right;
 }
+/* Reserve room for changing digit counts, including units, without clipping larger values. */
+.pt-usage-item[data-usage="speed"] .pt-usage-value { min-width: 9ch; }
+.pt-usage-item[data-usage="ttft"] .pt-usage-value { min-width: 6ch; }
+.pt-usage-item[data-usage="cache"] .pt-usage-value { min-width: 6ch; }
+.pt-usage-item[data-usage="context"] .pt-usage-value { min-width: 4ch; }
 .pt-usage-unit {
   font-family: var(--pt-font-mono, ui-monospace, Consolas, monospace);
   font-size: 10.5px;
@@ -2608,6 +2614,9 @@ const PT_SHARED_CSS = `
   text-overflow: ellipsis;
 }
 .pt-sidebar-val {
+  width: 7ch;
+  min-width: max-content;
+  text-align: right;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--pt-fg, #f3f4f6);

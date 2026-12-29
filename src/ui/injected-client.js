@@ -940,6 +940,48 @@
     return { host, shadow, contentEl };
   }
 
+  // Live widgets have delegated events and no editable fields. Keep their buttons,
+  // tooltips, animations and scroll containers alive across telemetry updates.
+  function patchWidgetChildren(parent, next) {
+    const children = [...next.childNodes];
+    if (parent.childNodes.length !== children.length) {
+      // An optional section appeared or disappeared. Rebuild just this branch.
+      parent.replaceChildren(...children);
+      return;
+    }
+    for (const [index, wanted] of children.entries()) {
+      const node = parent.childNodes[index];
+      if (node.isEqualNode(wanted)) continue;
+      if (node.nodeName !== wanted.nodeName || node.namespaceURI !== wanted.namespaceURI) {
+        node.replaceWith(wanted);
+        continue;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) {
+        node.nodeValue = wanted.nodeValue;
+        continue;
+      }
+      for (const name of node.getAttributeNames()) {
+        if (!wanted.hasAttribute(name)) node.removeAttribute(name);
+      }
+      for (const { name, value } of wanted.attributes) {
+        if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+      }
+      patchWidgetChildren(node, wanted);
+    }
+  }
+
+  function updateLiveWidget(mount, html) {
+    if (mount.rendered === html) return;
+    if (!mount.contentEl.firstChild) {
+      mount.contentEl.innerHTML = html;
+    } else {
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      patchWidgetChildren(mount.contentEl, template.content);
+    }
+    mount.rendered = html;
+  }
+
   let disposed = false;
   let lastLive = null;
   let lastLiveThreadId = '';
@@ -1041,7 +1083,6 @@
 
   let composerMount = null;
   let composerMountMode = 'footer-inline';
-  let lastComposerHtml = '';
   let statsPopoverMount = null;
   let composerPopoverKind = null; // null | 'speed' | 'ttft' | 'cache' | 'context'
   let sessionStatsMoreExpanded = false;
@@ -1066,7 +1107,6 @@
   let overviewMount = null;
   let overviewPlacementMode = 'float'; // 'docked' | 'avoid' | 'float' | 'fixed'
   let overviewDockStyle = 'flush'; // 'flush' | 'stack'
-  let lastOverviewHtml = '';
   let narrowAutoCollapsed = false;
   let narrowExpandOverride = false;
   let layoutRafId = 0;
@@ -1075,7 +1115,6 @@
   const observedLayoutEls = new Set();
   let lastLayoutDebug = { mode: 'float', docked: false, narrowAutoCollapsed: false, hasRightPanel: false, hasDockContainer: false };
   let sidebarMount = null;
-  let lastSidebarHtml = '';
   let overlayMount = null;
 
   const COMPOSER_INLINE_HOST_STYLE = 'display:inline-flex;align-items:center;position:relative;z-index:20;min-width:0;flex:0 1 auto;overflow:visible;margin-right:6px;';
@@ -1373,7 +1412,6 @@
         );
         composerMount.contentEl.addEventListener('click', onWidgetClick);
         composerMount.contentEl.addEventListener('keydown', onComposerKeyDown);
-        lastComposerHtml = '';
         recreatedComposer = true;
       }
       if (nextMode === 'footer-inline') {
@@ -1400,7 +1438,6 @@
     if (!overviewMount) {
       overviewMount = createShadowMount('t3tools-overview', OVERVIEW_FLOAT_INIT_STYLE);
       overviewMount.contentEl.addEventListener('click', onWidgetClick);
-      lastOverviewHtml = '';
       createdOverview = true;
     }
     const layoutChanged = reconcileOverviewLayout({ allowRender: false });
@@ -1415,7 +1452,6 @@
         destroyMount(sidebarMount);
         sidebarMount = createShadowMount('t3tools-sidebar-btn', 'display:block;width:100%;flex:none;');
         sidebarMount.contentEl.addEventListener('click', onWidgetClick);
-        lastSidebarHtml = '';
         createdSidebar = true;
       }
       if (!sidebar.contains(sidebarMount.host)) {
@@ -1989,10 +2025,7 @@
         status: badgeStatus
       }
     );
-    if (nextHtml !== lastSidebarHtml) {
-      sidebarMount.contentEl.innerHTML = nextHtml;
-      lastSidebarHtml = nextHtml;
-    }
+    updateLiveWidget(sidebarMount, nextHtml);
   }
 
   function navigateToT3Settings(targetPath = '/settings/providers') {
@@ -2396,10 +2429,7 @@
         inline: isInline,
         openPopover: composerPopoverKind
       });
-      if (nextComposerHtml !== lastComposerHtml) {
-        composerMount.contentEl.innerHTML = nextComposerHtml;
-        lastComposerHtml = nextComposerHtml;
-      }
+      updateLiveWidget(composerMount, nextComposerHtml);
     }
     renderSessionStatsPopover(effectiveLive, {
       resolvedMatched,
@@ -2414,10 +2444,7 @@
       const docked = overviewPlacementMode === 'docked';
       const effectiveCollapsed = getEffectiveOverviewCollapsed();
       const nextOverviewHtml = renderOverviewCardHtml(effectiveLive, effectiveCollapsed, showAllSteps, { docked, dockStyle: overviewDockStyle });
-      if (nextOverviewHtml !== lastOverviewHtml) {
-        overviewMount.contentEl.innerHTML = nextOverviewHtml;
-        lastOverviewHtml = nextOverviewHtml;
-      }
+      updateLiveWidget(overviewMount, nextOverviewHtml);
     }
   }
 
@@ -4519,9 +4546,6 @@
       destroyMount(sidebarMount);
       destroyMount(overlayMount);
       composerMount = overviewMount = sidebarMount = overlayMount = null;
-      lastComposerHtml = '';
-      lastOverviewHtml = '';
-      lastSidebarHtml = '';
       lastTodayUsage = null;
       lastSidebarUsage = null;
       lastRuntimeUpdates = null;
