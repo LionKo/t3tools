@@ -396,10 +396,9 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
     const now = Date.now();
     if (!force && store.isWriteBusy?.()) return;
     if (!force && now - lastSyncAtMs < SYNC_MIN_INTERVAL_MS) return;
-    lastSyncAtMs = now;
     const runAdapters = () => {
       try { antigravityAdapter.syncAll(); } catch {}
-      try { codexAdapter.syncAll(); } catch {}
+      try { codexAdapter.syncAll({ budgetMs: nonBlocking ? 700 : Infinity }); } catch {}
       // Reconcile stored requests whenever T3 Code resolves nativeSessionId -> t3ThreadId (fixes P1 #3)
       // and backfill readable titles for Antigravity native subagents & Codex standalone sessions.
       try {
@@ -435,6 +434,8 @@ export function createAnalyticsEngine({ store, settings, t3State, antigravityAda
         folderSync?.sync({ force, now });
       } catch {}
     }
+    // A slow scan must not make the next queued live/status request immediately scan again.
+    lastSyncAtMs = Date.now();
   }
 
   function getCachedHistory(anomalyConfig) {

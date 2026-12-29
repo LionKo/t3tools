@@ -1,11 +1,15 @@
 {
   "name": "t3tools",
-  "version": "0.1.32",
+  "version": "0.1.33",
   "description": "Windows T3 Code 原生增强插件：上下文/缓存/实时速度监控、运行阶段与多模型组额度卡片、周限额周期用量看板、53周热力图与异常掉缓存排查",
   "type": "module",
   "license": "MIT",
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=24.16.0 <25 || >=26.1.0"
+  },
+  "windowsRuntime": {
+    "version": "24.24.0",
+    "sha256": "48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e"
   },
   "bin": {
     "t3tools": "./bin/t3tools.mjs"

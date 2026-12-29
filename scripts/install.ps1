@@ -10,15 +10,14 @@ $root = Split-Path -Parent $PSScriptRoot
 
 Write-Host "=== T3Tools (Windows · Magpie 风格托盘自动吸附) 安装配置 ===" -ForegroundColor Cyan
 
-$nodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
-if (-not $nodeExe) { throw "未找到 Node.js，请先安装 Node.js >= 22.13" }
-$nodeVer = & $nodeExe -v
-if ($LASTEXITCODE -ne 0) { throw "无法运行 Node.js" }
-Write-Host "检测到 Node.js: $nodeVer ($nodeExe)"
-$parts = $nodeVer.TrimStart('v').Split('.')
-if ([int]$parts[0] -lt 22 -or ([int]$parts[0] -eq 22 -and [int]$parts[1] -lt 13)) {
-  throw "需要 Node.js >= 22.13（当前 $nodeVer）"
+. (Join-Path $PSScriptRoot 'node-runtime.ps1')
+$pluginDir = Join-Path $env:USERPROFILE '.t3tools'
+$nodeExe = (Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+if (!$nodeExe -or !(Test-T3NodeVersion (& $nodeExe -v))) {
+  Write-Host "使用 T3Tools 专用 Node.js，避免 Windows TCP 连接崩溃 (0xC0000409)。"
+  $nodeExe = Get-T3PinnedNode $pluginDir (Join-Path $root 'dist\.node-cache')
 }
+Write-Host "T3Tools Node.js: $(& $nodeExe -v) ($nodeExe)"
 
 if ($WrapperMode) {
   Write-Host "1. 兼容模式：配置方案 A（T3 Code 图标联动启停）..."
@@ -28,7 +27,6 @@ if ($WrapperMode) {
   exit $LASTEXITCODE
 }
 
-$pluginDir = Join-Path $env:USERPROFILE '.t3tools'
 New-Item -ItemType Directory -Force -Path $pluginDir | Out-Null
 
 # Stop any previously running tray instance cleanly before replacing exe

@@ -43,13 +43,28 @@ function walkFilesChecked(dir, predicate) {
   return { ok, files };
 }
 
-function readRolloutText(filePath) {
+function readRolloutBytes(filePath) {
   const buf = readFileSync(filePath);
   if (filePath.endsWith('.zst')) {
     if (!HAS_NATIVE_ZSTD) return null;
-    return zlib.zstdDecompressSync(buf).toString('utf8');
+    return zlib.zstdDecompressSync(buf);
   }
-  return buf.toString('utf8');
+  return buf;
+}
+
+// Avoid allocating a second, UTF-16 copy of a long session, including tool
+// outputs and images. Only skip known non-usage payloads in the standard wire
+// format. Unfamiliar layouts and compaction markers still go through JSON.parse.
+function* rolloutLines(buf) {
+  const ignored = /^\{"timestamp":"[\dT:.Z+-]+","type":"(?:response_item","payload":\{"type":"(?:message|reasoning|(?:custom_tool|function)_call(?:_output)?)|event_msg","payload":\{"type":"item_completed)"/;
+  for (let start = 0; start < buf.length;) {
+    const newline = buf.indexOf(10, start);
+    const end = newline < 0 ? buf.length : newline;
+    if (end - start < 256 || !ignored.test(buf.toString('latin1', start, start + 160))) {
+      yield buf.toString('utf8', start, end);
+    }
+    start = end + 1;
+  }
 }
 
 function extractRateLimitWindows(rl, observedAtMs) {
@@ -91,7 +106,7 @@ function isRetryMessage(eventType = '', msg = '') {
  */
 export function parseCodexRolloutContent(rawText, { filePath = '', pricing, threadLink = null, ttftSinceMs = 0 } = {}) {
   if (!rawText) return { requests: [], latestContext: null, rateLimitWindows: [], nativeThreadId: '', accountId: 'codex' };
-  const lines = rawText.split('\n');
+  const lines = Buffer.isBuffer(rawText) ? rolloutLines(rawText) : rawText.split('\n');
   const fileIdMatch = filePath.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/i);
   let nativeThreadId = fileIdMatch?.[1] || '';
   let currentModel = 'codex';
@@ -240,48 +255,30 @@ export function parseCodexRolloutContent(rawText, { filePath = '', pricing, thre
   }
 
   // Pass 2: Pair legacy token_count events with ledger records strictly on turn, model, and ALL 4 token counts (fixes P1 #6 & P2 #12)
-  const ledgerIndices = [];
-  for (let i = 0; i < rawEvents.length; i++) {
-    if (rawEvents[i].kind === 'ledger') ledgerIndices.push(i);
+  function usageKey(ev) {
+    const u = ev.usage;
+    return JSON.stringify([normalizeModelIdentity(ev.model).id, Number(u.input_tokens) || 0,
+      Number(u.output_tokens) || 0, Number(u.cached_input_tokens) || 0, Number(u.cache_write_input_tokens) || 0]);
   }
-  const matchedLedger = new Set();
+  const ledgers = new Map();
+  for (const ev of rawEvents) {
+    if (ev.kind !== 'ledger') continue;
+    const key = usageKey(ev);
+    if (!ledgers.has(key)) ledgers.set(key, []);
+    ledgers.get(key).push(ev);
+  }
   const filteredEvents = [];
 
-  for (let i = 0; i < rawEvents.length; i++) {
-    const ev = rawEvents[i];
+  for (const ev of rawEvents) {
     if (ev.kind === 'legacy') {
-      const u = ev.usage;
-      const inTok = Number(u.input_tokens) || 0;
-      const outTok = Number(u.output_tokens) || 0;
-      const cRead = Number(u.cached_input_tokens) || 0;
-      const cWrite = Number(u.cache_write_input_tokens) || 0;
-      const evModel = normalizeModelIdentity(ev.model).id;
-      let isPairedDuplicate = false;
-      for (const li of ledgerIndices) {
-        if (matchedLedger.has(li)) continue;
-        const lev = rawEvents[li];
-        const dt = Math.abs(ev.tsMs - lev.tsMs);
-        const sameTurn = (!ev.turnId || !lev.turnId || ev.turnId === lev.turnId);
-        const sameModel = normalizeModelIdentity(lev.model).id === evModel;
-        if (
-          dt <= 10000 &&
-          sameTurn &&
-          sameModel &&
-          (Number(lev.usage.input_tokens) || 0) === inTok &&
-          (Number(lev.usage.output_tokens) || 0) === outTok &&
-          (Number(lev.usage.cached_input_tokens) || 0) === cRead &&
-          (Number(lev.usage.cache_write_input_tokens) || 0) === cWrite
-        ) {
-          matchedLedger.add(li);
-          // Propagate updated context window from paired notification onto ledger row (fixes P2 #12)
-          if (ev.maxWindow && (!lev.maxWindow || ev.maxWindow > lev.maxWindow)) {
-            lev.maxWindow = ev.maxWindow;
-          }
-          isPairedDuplicate = true;
-          break;
-        }
+      const candidates = ledgers.get(usageKey(ev));
+      const index = candidates?.findIndex(lev => Math.abs(ev.tsMs - lev.tsMs) <= 10000 &&
+        (!ev.turnId || !lev.turnId || ev.turnId === lev.turnId)) ?? -1;
+      if (index >= 0) {
+        const [lev] = candidates.splice(index, 1);
+        if (ev.maxWindow && (!lev.maxWindow || ev.maxWindow > lev.maxWindow)) lev.maxWindow = ev.maxWindow;
+        continue;
       }
-      if (isPairedDuplicate) continue;
     }
     filteredEvents.push(ev);
   }
@@ -557,6 +554,7 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
   if (!(savedSince > 0)) store.setMeta?.('codex_ttft_since_ms', ttftSinceMs);
   const rolloutMetaCache = new Map(); // filePath -> { stamp, sessionId, accountId, defaultAccountId, requestCount, usageCount, latestContext, rateLimitWindows, hydrated }
   const rateLimitsByAccount = new Map();
+  let deferredFiles = new Map();
   const sessionIndexCache = new Map(); // indexPath -> { stamp, titles: Map<id, title> }
   let skippedZstCount = 0;
   let lastRolloutDirsCount = 0;
@@ -675,12 +673,12 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
   }
 
   function hydrateRolloutFile(filePath, { stamp, guessedId, defaultAccountId, threadIndex, sessionIndexTitles = null }) {
-    let rawText = null;
-    try { rawText = readRolloutText(filePath); } catch { return { status: 'error' }; }
-    if (rawText === null) return { status: 'skipped-zst' };
+    let bytes;
+    try { bytes = readRolloutBytes(filePath); } catch { return { status: 'error' }; }
+    if (bytes === null) return { status: 'skipped-zst' };
 
     const threadLink = guessedId ? threadIndex.nativeToThread.get(guessedId) : null;
-    const parsed = parseCodexRolloutContent(rawText, { filePath, pricing, threadLink, ttftSinceMs });
+    const parsed = parseCodexRolloutContent(bytes, { filePath, pricing, threadLink, ttftSinceMs });
     const resolvedId = parsed.nativeThreadId || guessedId;
     const finalLink = (!threadLink && resolvedId) ? threadIndex.nativeToThread.get(resolvedId) : threadLink;
     const accountId = finalLink?.accountId || defaultAccountId || parsed.accountId || 'codex';
@@ -712,7 +710,7 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
     return { status: 'ok', parsed, meta };
   }
 
-  function syncRollouts(threadIndex, sessionIndexTitles = null) {
+  function syncRollouts(threadIndex, sessionIndexTitles, budgetMs) {
     const roots = resolveRolloutRoots();
     const discovered = [];
     const seenFiles = new Set();
@@ -783,10 +781,11 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
       const guessedId = fileIdMatch?.[1] || '';
 
       const cachedMeta = rolloutMetaCache.get(filePath);
-      const needStoreSync = store.getSourceStamp(sourceKey) !== stamp;
+      const storedStamp = store.getSourceStamp(sourceKey);
+      const needStoreSync = storedStamp !== stamp;
       const needMetaRefresh = cachedMeta?.stamp !== stamp;
 
-      const entry = { filePath, sourceKey, defaultAccountId, stamp, mtimeMs: stat.mtimeMs, guessedId, cachedMeta, needStoreSync, needMetaRefresh };
+      const entry = { filePath, sourceKey, defaultAccountId, stamp, storedStamp, mtimeMs: stat.mtimeMs, guessedId, cachedMeta, needStoreSync, needMetaRefresh };
       entries.push(entry);
       if (!needStoreSync && needMetaRefresh) {
         coldUnchanged.push(entry);
@@ -817,6 +816,16 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
       if (canon) coveredRolloutNames.add(canon);
     }
 
+    // Finish the previous backlog before revisiting actively growing files.
+    // A single file stays atomic, even when it takes longer than the budget.
+    if (deferredFiles.size) {
+      const rank = e => deferredFiles.get(e.filePath) ?? deferredFiles.size;
+      entries.sort((a, b) => rank(a) - rank(b));
+    }
+    const pending = new Map();
+    let completeCoverage = true;
+    const deadline = performance.now() + budgetMs;
+    let attempted = false;
     for (const entry of entries) {
       const { filePath, sourceKey, defaultAccountId, stamp, guessedId, cachedMeta, needStoreSync, needMetaRefresh } = entry;
 
@@ -854,6 +863,15 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
         continue;
       }
 
+      if (attempted && performance.now() >= deadline) {
+        pending.set(filePath, pending.size);
+        // For a growing session, the previous snapshot still describes the
+        // committed rows. New/moved files must be read before pruning or deduping.
+        if (!cachedMeta || cachedMeta.stamp !== entry.storedStamp) completeCoverage = false;
+        else if (cachedMeta.usageCount > 0) markCovered(filePath);
+        continue;
+      }
+      attempted = true;
       const res = hydrateRolloutFile(filePath, { stamp, guessedId, defaultAccountId, threadIndex, sessionIndexTitles });
       if (res.status === 'skipped-zst') {
         skippedZst++;
@@ -873,6 +891,9 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
 
     if (rateLimitsDirty) rebuildRateLimitsFromCache();
     skippedZstCount = skippedZst;
+    deferredFiles = pending;
+    // Partial coverage cannot safely prune moved sessions or deduplicate the fallback cache.
+    if (!completeCoverage) return null;
     store.pruneMissingSources('codex-rollout:', activeSources);
 
     // Content-based hash of actual covered files & stamps (fixes P1 #7 count-collision bug & P2 #15 perf)
@@ -992,11 +1013,11 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
     store.replaceSourceRequests(sourceKey, stamp, rows);
   }
 
-  function syncAll() {
+  function syncAll({ budgetMs = Infinity } = {}) {
     const threadIndex = t3State.readThreadIndex();
     const sessionIndexTitles = readSessionIndexTitles();
-    const coverage = syncRollouts(threadIndex, sessionIndexTitles);
-    syncUsageScanCache(threadIndex, coverage, sessionIndexTitles);
+    const coverage = syncRollouts(threadIndex, sessionIndexTitles, budgetMs);
+    if (coverage) syncUsageScanCache(threadIndex, coverage, sessionIndexTitles);
   }
 
   function collectSessionTitles(threadIndex = null) {
@@ -1053,6 +1074,7 @@ export function createCodexAdapter({ paths, store, pricing, t3State }) {
     getRateLimitWindows,
     getDiagnostics: () => ({
       hasNativeZstd: HAS_NATIVE_ZSTD,
+      deferredRolloutFiles: deferredFiles.size,
       skippedZstCount,
       rolloutDirsCount: lastRolloutDirsCount,
       rolloutFilesCount: lastRolloutFilesCount

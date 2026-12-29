@@ -1,6 +1,6 @@
 ﻿param(
   [string]$Version = "",
-  [string]$NodeVersion = "22.16.0",
+  [string]$NodeVersion = "",
   [string]$NodeExePath = "",
   [switch]$UseLocalNode,
   [switch]$SkipInstaller,
@@ -11,6 +11,8 @@
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'node-runtime.ps1')
+$minNodeVersion = '24.16.0'
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
   $pkg = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json
@@ -51,6 +53,10 @@ function Resolve-PortableNodeExe {
   }
 
   $cacheDir = Join-Path $root 'dist\.node-cache'
+  if ([string]::IsNullOrWhiteSpace($NodeVersion)) {
+    return Get-T3PinnedNode $cacheDir $cacheDir
+  }
+  if (!(Test-T3NodeVersion $NodeVersion)) { throw "Unsupported Windows Node.js $NodeVersion (0xC0000409)" }
   New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
   $zipName = "node-v$NodeVersion-win-x64.zip"
   $cachedZip = Join-Path $cacheDir $zipName
@@ -117,7 +123,7 @@ function New-ReleaseMetadataJson([string]$InstallMode, [string]$BundledNodeVer) 
     version = $Version
     channel = 'stable'
     installMode = $InstallMode
-    minNodeVersion = '22.13.0'
+    minNodeVersion = $minNodeVersion
     bundledNodeVersion = $BundledNodeVer
     builtAt = [DateTime]::UtcNow.ToString('o')
   }
@@ -153,6 +159,7 @@ if (Test-Path -LiteralPath $builtIco) {
 # 2. Resolve bundled portable node.exe
 $bundledNodeSrc = Resolve-PortableNodeExe
 $bundledNodeVer = (& $bundledNodeSrc -v).Trim().TrimStart('v')
+if (!(Test-T3NodeVersion $bundledNodeVer)) { throw "Unsupported Windows Node.js $bundledNodeVer (0xC0000409)" }
 Write-Host "内置便携 Node.js 版本: v$bundledNodeVer" -ForegroundColor Green
 
 # 3. Build lightweight auto-update package (T3Tools-v<ver>-app.zip, ~200KB)
@@ -241,7 +248,7 @@ $fullSize = (Get-Item -LiteralPath $fullZipPath).Length
 $manifest = [ordered]@{
   version = $Version
   publishedAt = [DateTime]::UtcNow.ToString('o')
-  minNodeVersion = '22.13.0'
+  minNodeVersion = $minNodeVersion
   releaseUrl = "https://github.com/$RepoSlug/releases/tag/v$Version"
   notes = $notesText
   appPackage = [ordered]@{

@@ -25,9 +25,27 @@ import {
 } from '../src/host/windows-launcher.mjs';
 import { collectDevToolsPortCandidates } from '../src/host/cdp-host.mjs';
 import { HAS_NATIVE_ZSTD } from '../src/adapters/codex.mjs';
+import { findPinnedNode, hasWindowsTcpFix } from '../src/core/node-runtime.mjs';
 
 const args = process.argv.slice(2);
 const command = args[0] || 'start';
+const needsFixedNode = process.platform === 'win32' && !hasWindowsTcpFix(process.versions.node);
+const runtimeAdvice = 'Windows TCP 连接可能导致 0xC0000409，请运行 scripts/install.ps1 或使用 Node.js 24.16+（24.x）或 >=26.1。';
+
+async function runWithFixedNode() {
+  // The tray must own the real daemon PID. Never insert a proxy process there.
+  const node = !args.includes('--tray-host') && findPinnedNode(resolvePaths().pluginDataDir);
+  if (!node || node.toLowerCase() === process.execPath.toLowerCase()) {
+    console.error(`[T3Tools] Node.js ${process.version}: ${runtimeAdvice}`);
+    process.exitCode = 78;
+    return;
+  }
+  const child = spawn(node, [fileURLToPath(import.meta.url), ...args], { stdio: 'inherit', windowsHide: true });
+  process.exitCode = await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', code => resolve(code ?? 1));
+  });
+}
 
 function getArgValue(prefix) {
   const found = args.find(a => a.startsWith(prefix));
@@ -83,7 +101,7 @@ async function cmdStart() {
       exitAfterFlush(0);
     }
   });
-  console.log(`[${new Date().toISOString()}] [T3Tools v${daemon.version}] 守护进程已启动 (PID ${process.pid})`);
+  console.log(`[${new Date().toISOString()}] [T3Tools v${daemon.version}] 守护进程已启动 (PID ${process.pid}, Node ${process.version}, libuv ${process.versions.uv})`);
   console.log(`  - 独立 Web 看板（Fallback）: ${daemon.url}`);
   console.log(`  - CDP 自动挂载: ${enableCdp ? '已启用（轮询 DevToolsActivePort）' : '已关闭'}`);
   if (autoExitWhenT3Gone) {
@@ -307,7 +325,9 @@ async function cmdDoctor() {
   const report = {
     version: PLUGIN_VERSION,
     nodeVersion: process.version,
-    nodeOk: major > 22 || (major === 22 && minor >= 13),
+    nodeOk: !needsFixedNode && (major > 22 || (major === 22 && minor >= 13)),
+    libuvVersion: process.versions.uv,
+    nodeWarning: needsFixedNode ? runtimeAdvice : '',
     hasNativeZstd: HAS_NATIVE_ZSTD,
     t3Executable: exe || null,
     trayExecutable: trayExe,
@@ -420,7 +440,8 @@ async function cmdCodexPrewarm() {
 }
 
 try {
-  if (command === 'start') await cmdStart();
+  if (needsFixedNode && ['start', 'launch', 'install'].includes(command)) await runWithFixedNode();
+  else if (command === 'start') await cmdStart();
   else if (command === 'launch') await cmdLaunch();
   else if (command === 'tray') await cmdTray();
   else if (command === 'patch-debug') await cmdPatchDebug();

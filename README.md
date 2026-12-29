@@ -63,7 +63,9 @@ Antigravity 请求优先显示对话库记录的响应模型 ID（`gen_metadata.
 - 内置便携版 Node.js，免 UAC 双击安装到 `%LOCALAPPDATA%\T3Tools`，自动配置快捷方式与调试端口；
 - 托盘常驻并自动吸附 T3 Code，后续版本支持托盘 / 看板内一键增量自动更新（SHA-256 校验、失败自动回滚）。
 
-### 源码运行（Node.js >= 22.13，零 npm 依赖）
+### 源码运行（零 npm 依赖）
+
+Windows 请使用 Node.js 24.16.0 至 24.x 或 26.1.0 及以上版本，包含 [libuv Windows TCP 连接崩溃修复](https://github.com/nodejs/node/pull/62561)。若本机 Node.js 缺少补丁，安装脚本会优先复用构建缓存，必要时从 nodejs.org 下载校验过的专用 x64 运行时，保存在 `~/.t3tools`，不修改系统 Node.js。诊断命令 `doctor` 检查当前命令行的版本，`status` 显示正在运行的守护进程版本。
 
 ```powershell
 # 编译托盘程序、创建快捷方式并注入调试端口（可选追加 -AutoStart -StartMinimized）

@@ -5,9 +5,28 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { hasWindowsTcpFix, windowsRuntime } from '../src/core/node-runtime.mjs';
 
 const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const [build, publish] = workflow.split('\n  publish:\n');
+
+test('Windows runtime checks agree across installer, CLI and release pins', t => {
+  const versions = ['22.16.0', '22.24.0', '23.11.1', '24.15.0', 'v24.16.0', '24.24.0', '25.9.0', '26.0.0', '26.1.0', '27.0.0', 'unknown'];
+  const expected = [false, false, false, false, true, true, false, false, true, true, false];
+  assert.deepEqual(versions.map(hasWindowsTcpFix), expected);
+  assert.ok(hasWindowsTcpFix(windowsRuntime.version));
+  assert.ok(build.includes("NODE_VERSION: '" + windowsRuntime.version + "'"));
+  assert.ok(build.includes('NODE_EXE_SHA256: ' + windowsRuntime.sha256));
+  const shell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
+  const result = spawnSync(shell, ['-NoProfile', '-Command',
+    ". ./scripts/node-runtime.ps1; $env:VERSIONS.Split(',') | ForEach-Object {Test-T3NodeVersion $_}"], {
+    cwd: new URL('../', import.meta.url), windowsHide: true, encoding: 'utf8',
+    env: { ...process.env, VERSIONS: versions.join(',') }
+  });
+  if (result.error?.code === 'ENOENT') return t.skip('PowerShell unavailable');
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/).map(v => v === 'True'), expected);
+});
 
 test('release workflow reuses the pinned runtime and the successful build on publish retries', () => {
   assert.match(build, /node-version: \$\{\{ env.NODE_VERSION \}\}/);

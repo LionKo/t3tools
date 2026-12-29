@@ -96,6 +96,13 @@ test('isAllowedUpdateUrl, detectInstallContext and selectUpdatePackage enforce s
     assert.equal(selectUpdatePackage(manifest, { currentNodeVersion: '22.16.0' })?.kind, 'app');
     assert.equal(selectUpdatePackage(manifest, { currentNodeVersion: '22.13.0' })?.kind, 'full');
     assert.equal(selectUpdatePackage({ ...manifest, fullPackage: null }, { currentNodeVersion: '22.13.0' }), null);
+    const fixed = { ...manifest, minNodeVersion: '24.16.0' };
+    for (const currentNodeVersion of ['22.16.0', '24.15.0', '25.9.0', '26.0.0']) {
+      assert.equal(selectUpdatePackage(fixed, { currentNodeVersion })?.kind, 'full');
+    }
+    for (const currentNodeVersion of ['24.16.0', '24.24.0', '26.1.0']) {
+      assert.equal(selectUpdatePackage(fixed, { currentNodeVersion })?.kind, 'app');
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

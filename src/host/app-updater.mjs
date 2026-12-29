@@ -13,6 +13,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compareSemver } from '../adapters/runtime-updates.mjs';
 import { atomicWriteJson } from '../core/settings.mjs';
+import { hasWindowsTcpFix } from '../core/node-runtime.mjs';
 
 export const APP_REPO_SLUG = 'LionKo/t3tools';
 export const APP_RELEASES_URL = `https://github.com/${APP_REPO_SLUG}/releases`;
@@ -238,7 +239,9 @@ export function selectUpdatePackage(manifest, {
     compareSemver(currentNodeVersion, minNode) === -1
   );
 
-  if (needsNodeUpgrade) {
+  // A minimum alone misses the unpatched Node 25.x and 26.0.x branches.
+  const requiresTcpFix = [0, 1].includes(compareSemver(minNode, '24.16.0'));
+  if (needsNodeUpgrade || (requiresTcpFix && !hasWindowsTcpFix(currentNodeVersion))) {
     // Never downgrade or serve a delta app package when the runtime requires a Node upgrade
     return fullPkg;
   }

@@ -3,6 +3,25 @@ import assert from 'node:assert/strict';
 import { detectCacheAnomalies } from '../src/analytics/cache-anomalies.mjs';
 import { resolveWeeklyQuotaWindow, resolveDateRange } from '../src/analytics/weekly-window.mjs';
 import { build53WeekHeatmap, summarizeAnalytics } from '../src/analytics/heatmap-health.mjs';
+import { createAnalyticsEngine } from '../src/analytics/engine.mjs';
+
+test('slow background scans leave time for queued probes and manual refresh bypasses the cooldown', t => {
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  const budgets = [];
+  const engine = createAnalyticsEngine({
+    store: {}, t3State: {}, antigravityAdapter: { syncAll() {} },
+    codexAdapter: { syncAll({ budgetMs }) { budgets.push(budgetMs); now += 3000; } }
+  });
+  engine.syncAll({ nonBlocking: true });
+  engine.syncAll({ nonBlocking: true });
+  assert.equal(budgets.length, 1);
+  assert.ok(Number.isFinite(budgets[0]) && budgets[0] > 0);
+  now += 1500;
+  engine.syncAll({ nonBlocking: true });
+  engine.syncAll({ force: true });
+  assert.deepEqual(budgets, [budgets[0], budgets[0], Infinity]);
+});
 
 test('detectCacheAnomalies excludes cold starts even when another session/time caches the same model, and clears baseline on small/failed compaction', () => {
   const baseTs = 1795000000000;

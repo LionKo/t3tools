@@ -1682,6 +1682,8 @@ namespace T3ToolsTray
         private bool _breakerOpen;
         private bool _started;
         private int _healthMisses;
+        private readonly Stopwatch _probeOutage = new Stopwatch();
+        private const int HealthGraceSeconds = 60;
         private DateTime _healthySince;
         private int _displayedPid;
         private readonly Queue<DateTime> _restartTimes = new Queue<DateTime>();
@@ -1834,6 +1836,7 @@ namespace T3ToolsTray
                         _recovering = true;
                         _generation++;
                         _healthMisses = 0;
+                        _probeOutage.Reset();
                     }
                     try { EnsureDaemonStartedAndPoll(manual); }
                     catch (Exception ex) { TrayLog.Event("recovery failed: " + ex, true); }
@@ -2650,7 +2653,7 @@ namespace T3ToolsTray
                 Directory.CreateDirectory(crashReportDir);
                 var psi = new ProcessStartInfo();
                 psi.FileName = nodeExe;
-                // --no-maglev is a precautionary mitigation attempt against repeated 0xC0000409 exits on Node v24;
+                // Runtime compatibility is checked by the CLI before the daemon starts.
                 // --report-on-fatalerror captures Node-initiated fatal reports (direct OS __fastfail requires external dumps).
                 psi.Arguments = string.Format(
                     "--no-maglev --report-on-fatalerror \"--report-directory={0}\" \"{1}\" start --tray-host --patch-debug-arg",
@@ -2709,6 +2712,16 @@ namespace T3ToolsTray
                                 {
                                     if (!ReferenceEquals(proc, _daemonProcess) || !_ownsDaemon || _exiting) return;
                                     _daemonReady = false;
+                                    if (code == 78)
+                                    {
+                                        _breakerOpen = true;
+                                        if (_retryTimer != null) _retryTimer.Dispose();
+                                        _retryTimer = null;
+                                        _lastDaemonError = "Node.js 版本不兼容，请重新运行 scripts/install.ps1";
+                                        TrayLog.Event("incompatible Node.js runtime, automatic recovery paused", true);
+                                        SafeInvoke(delegate { UpdateTrayIndicator(); });
+                                        return;
+                                    }
                                     QueueRecovery(false);
                                 }
                             });
@@ -2729,7 +2742,7 @@ namespace T3ToolsTray
                 _lastDaemonError = "";
 
                 var startupWait = Stopwatch.StartNew();
-                while (startupWait.Elapsed.TotalSeconds < 40)
+                while (startupWait.Elapsed.TotalSeconds < HealthGraceSeconds)
                 {
                     if (_exiting || proc.HasExited) break;
                     string probeUrl;
@@ -2753,7 +2766,9 @@ namespace T3ToolsTray
                 if (_exiting) return;
                 if (!_daemonReady)
                 {
-                    _lastDaemonError = proc.HasExited
+                    _lastDaemonError = proc.HasExited && proc.ExitCode == 78
+                        ? "Node.js 版本不兼容，请重新运行 scripts/install.ps1"
+                        : proc.HasExited
                         ? ("后台守护进程异常退出（退出码 " + proc.ExitCode + "），请查看 ~/.t3tools/daemon.err.log")
                         : "等待后台守护进程响应超时";
                     SafeInvoke(delegate { OnWebViewError(_lastDaemonError); });
@@ -2848,7 +2863,7 @@ namespace T3ToolsTray
             if (pid <= 0 || string.IsNullOrEmpty(started)) return false;
             try
             {
-                var status = HttpGetJson(url + "/api/health", 2500);
+                var status = HttpGetJson(url + "/api/health", 2500, "daemon-health");
                 if (status != null && GetBool(status, "ok", false))
                 {
                     var payload = GetDict(status, "data");
@@ -3314,16 +3329,29 @@ namespace T3ToolsTray
                 if (_recovering || _exiting || generation != _generation) return;
                 if (healthy)
                 {
+                    if (_healthMisses >= 5)
+                        TrayLog.Event("health restored pid=" + nextPid + " misses=" + _healthMisses +
+                            " elapsedMs=" + _probeOutage.ElapsedMilliseconds);
                     _healthMisses = 0;
+                    _probeOutage.Reset();
                     if (_healthySince == DateTime.MinValue) _healthySince = DateTime.UtcNow;
                     if ((DateTime.UtcNow - _healthySince).TotalSeconds >= 60) _restartTimes.Clear();
                 }
                 else
                 {
                     _healthySince = DateTime.MinValue;
-                    if (++_healthMisses >= 5)
+                    if (++_healthMisses == 1) _probeOutage.Restart();
+                    bool liveChild = _ownsDaemon && _daemonProcess != null && !_daemonProcess.HasExited;
+                    // An actual exit triggers immediate recovery in proc.Exited. Allow
+                    // a live daemon to finish longer imports before the final re-probe.
+                    if (liveChild && _healthMisses < 3) return;
+                    if (_healthMisses == 5 && liveChild)
+                        TrayLog.Event("health delayed pid=" + _daemonPid + ", waiting for recovery");
+                    if (_healthMisses >= 5 && (!liveChild || _probeOutage.Elapsed.TotalSeconds >= HealthGraceSeconds)
+                        && _retryTimer == null && !_breakerOpen)
                     {
-                        TrayLog.Event("health probe failed 5 consecutive times, scheduling recovery", true);
+                        TrayLog.Event("health probe failed pid=" + _daemonPid + " misses=" + _healthMisses +
+                            " elapsedMs=" + _probeOutage.ElapsedMilliseconds + ", scheduling recovery", true);
                         QueueRecovery(false);
                     }
                 }
@@ -4205,9 +4233,11 @@ namespace T3ToolsTray
             try { _childJob.Dispose(); } catch { }
         }
 
-        private Dictionary<string, object> HttpGetJson(string url, int timeoutMs)
+        private Dictionary<string, object> HttpGetJson(string url, int timeoutMs, string connectionGroup = null)
         {
             var req = (HttpWebRequest)WebRequest.Create(url);
+            // Keep health probes independent of the long-lived window event connection.
+            if (connectionGroup != null) req.ConnectionGroupName = connectionGroup;
             req.AllowAutoRedirect = false;
             req.Method = "GET";
             req.Timeout = timeoutMs;

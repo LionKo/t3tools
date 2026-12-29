@@ -820,6 +820,8 @@ export async function startDaemon({
       version: PLUGIN_VERSION,
       pid: process.pid,
       startedAtMs,
+      nodeVersion: process.version,
+      libuvVersion: process.versions.uv,
       httpUrl: `http://127.0.0.1:${boundPort}`,
       cdp: cdpStatus,
       t3App,

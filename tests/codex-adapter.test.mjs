@@ -9,6 +9,59 @@ import { createPricingResolver } from '../src/core/pricing.mjs';
 import { createTelemetryStore } from '../src/core/telemetry-store.mjs';
 import { resolvePaths } from '../src/core/paths.mjs';
 
+test('byte-wise rollout parsing preserves usage, retries, compactions and nonstandard layouts', () => {
+  const timestamp = '2026-12-29T10:00:00.000Z';
+  const text = '任务输出'.repeat(250);
+  const usage = { input_tokens: 50, output_tokens: 10 };
+  const log = [
+    { timestamp, type: 'session_meta', payload: { id: 's' } },
+    { timestamp, type: 'response_item', payload: { type: 'message', text } },
+    { timestamp, type: 'event_msg', payload: { type: 'item_completed', text } },
+    { timestamp, type: 'response_item', payload: { type: 'context_compaction', text } },
+    { timestamp, type: 'event_msg', payload: { type: 'error', message: 'Reconnecting 1/5 ' + text } },
+    { payload: { type: 'token_count', info: { last_token_usage: usage }, text }, type: 'event_msg', timestamp },
+    { timestamp, type: 'token_usage_record', payload: { response_id: 'one', usage, text } },
+    { timestamp, type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: usage } } }
+  ].map(o => JSON.stringify(o)).join('\r\n');
+  const result = parseCodexRolloutContent(Buffer.from(log));
+  assert.deepEqual(result, parseCodexRolloutContent(log));
+  assert.equal(result.requests.length, 2, 'only one legacy event can match each ledger row');
+  assert.equal(result.requests[0].retries, 1);
+  assert.equal(result.requests[0].compactionBefore, true);
+});
+
+test('bounded scans finish the backlog before revisiting busy files and defer pruning until coverage is known', () => {
+  const root = mkdtempSync(join(tmpdir(), 't3tools-rollout-budget-'));
+  const store = createTelemetryStore(':memory:');
+  try {
+    const paths = resolvePaths({ home: root, t3Root: root, codexHome: root });
+    mkdirSync(paths.codexSessionsDir);
+    const files = ['a', 'b', 'c'].map(name => join(paths.codexSessionsDir, name + '.jsonl'));
+    const write = (file, i) => writeFileSync(file, JSON.stringify({
+      timestamp: '2026-12-29T10:00:00Z', type: 'token_usage_record',
+      payload: { thread_id: file, response_id: 'r', usage: { input_tokens: i, output_tokens: 1 } }
+    }));
+    for (const file of files) write(file, 1);
+    const adapter = createCodexAdapter({ paths, store, t3State: { readThreadIndex: () => ({ nativeToThread: new Map() }) } });
+    const removed = 'codex-rollout:removed';
+    store.replaceSourceRequests(removed, 'old', []);
+    for (let i = 1; i <= 3; i++) {
+      adapter.syncAll({ budgetMs: 0 });
+      assert.equal(store.listAllRequests().length, i);
+      if (i < 3) assert.equal(store.getSourceStamp(removed), 'old');
+      for (const file of files) write(file, 10 ** i);
+    }
+    assert.equal(store.getSourceStamp(removed), null);
+    assert.equal(adapter.getDiagnostics().deferredRolloutFiles, 2);
+    adapter.syncAll();
+    assert.equal(adapter.getDiagnostics().deferredRolloutFiles, 0);
+    assert.deepEqual(store.listAllRequests().map(r => r.inputTokens), [1000, 1000, 1000]);
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('Codex TTFT counts completed turns once after activation without changing speed', () => {
   const lines = [JSON.stringify({ type: 'session_meta', payload: { id: 'local' } })];
   const emit = (type, payload) => lines.push(JSON.stringify({ type, payload, timestamp: new Date(lines.length * 5000).toISOString() }));

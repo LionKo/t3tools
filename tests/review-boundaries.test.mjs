@@ -18,6 +18,7 @@ import { startDaemon } from '../src/host/daemon.mjs';
 import { buildClientBundle } from '../src/ui/bundle.mjs';
 import { createAntigravityAdapter } from '../src/adapters/antigravity.mjs';
 import { createCodexAdapter } from '../src/adapters/codex.mjs';
+import { findPinnedNode, hasWindowsTcpFix } from '../src/core/node-runtime.mjs';
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 't3-review-'));
@@ -274,7 +275,9 @@ try {
       if (existsSync(crash)) { unlinkSync(crash); throw new Error('fixture daemon crash'); }
     }, 50).unref();
   `);
-  writeFileSync(join(dir, 'tray-config.json'), JSON.stringify({ cliPath: cli, nodeExe: process.execPath }));
+  const nodeExe = hasWindowsTcpFix(process.versions.node) ? process.execPath : findPinnedNode(dir);
+  assert.ok(nodeExe, 'The supervisor fixture needs a supported Windows Node.js runtime');
+  writeFileSync(join(dir, 'tray-config.json'), JSON.stringify({ cliPath: cli, nodeExe }));
   writeFileSync(testScript, `
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
