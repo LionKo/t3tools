@@ -2267,8 +2267,8 @@ const PT_SHARED_CSS = `
   font-size: 11.5px;
 }
 .pt-sidebar-stack {
-  width: calc(100% - 16px);
-  margin: 6px 8px;
+  container-type: inline-size;
+  margin: 6px calc(var(--sidebar-content-inset, 8px) / 2);
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -2293,15 +2293,6 @@ const PT_SHARED_CSS = `
   padding: 5px 9px 5px 7px;
   cursor: default;
   overflow: hidden;
-}
-.pt-sidebar-trigger-split.has-app-update {
-  border-color: color-mix(in srgb, var(--pt-accent, #6366f1) 40%, var(--pt-border, rgba(255,255,255,0.12)));
-}
-.pt-sidebar-trigger-split.is-update-ready {
-  border-color: color-mix(in srgb, var(--pt-success, #22c55e) 48%, var(--pt-border, rgba(255,255,255,0.12)));
-}
-.pt-sidebar-trigger-split.is-update-error {
-  border-color: color-mix(in srgb, var(--pt-danger, #ef4444) 48%, var(--pt-border, rgba(255,255,255,0.12)));
 }
 .pt-sidebar-trigger-main {
   appearance: none;
@@ -2529,8 +2520,8 @@ const PT_SHARED_CSS = `
   margin: 0;
   padding: 6px 9px;
   border-radius: 8px;
-  border: 1px solid var(--pt-border, rgba(255,255,255,0.12));
-  background: var(--pt-card, #14161b);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--pt-fg, #f3f4f6);
   font-size: 12px;
   font-weight: 500;
@@ -2538,10 +2529,11 @@ const PT_SHARED_CSS = `
   display: flex;
   align-items: center;
   gap: 7px;
-  transition: border-color .15s ease, background-color .15s ease;
+  transition: background-color .15s ease;
 }
-.pt-sidebar-trigger:hover {
-  border-color: var(--pt-accent, #6366f1);
+.pt-sidebar-trigger:hover,
+.pt-sidebar-trigger:focus-within {
+  background: color-mix(in srgb, currentColor 6%, transparent);
 }
 .pt-sidebar-logo {
   position: relative;
@@ -2648,6 +2640,10 @@ const PT_SHARED_CSS = `
 .pt-sidebar-trigger:hover .pt-sidebar-unit,
 .pt-sidebar-trigger:hover .pt-sidebar-fallback {
   color: var(--pt-fg, #f3f4f6);
+}
+@container (max-width: 216px) {
+  .pt-sidebar-trigger { padding-inline: 5px; }
+  .pt-sidebar-trigger, .pt-sidebar-trigger-main, .pt-sidebar-metrics { gap: 4px; }
 }
 
 /* ===== Account Quotas Panel (EasyCLIProxyAPI-inspired + T3Tools) ===== */
@@ -5385,11 +5381,6 @@ function renderSidebarTriggerHtml(live = null, options = {}) {
         : isError
           ? 'is-error'
           : 'is-available';
-    const barCls = isReady
-      ? 'is-update-ready'
-      : isError
-        ? 'is-update-error'
-        : 'has-app-update';
     const iconTip = isReady
       ? `T3Tools v${ver} 已就绪，正在重启更新...（点击查看详情）`
       : appUpdate.status === 'verifying'
@@ -5418,7 +5409,7 @@ function renderSidebarTriggerHtml(live = null, options = {}) {
       : '';
 
     triggerHtml = `
-      <div class="pt-sidebar-trigger pt-sidebar-trigger-split ${barCls}" data-pt-app-update="${esc(ver)}">
+      <div class="pt-sidebar-trigger pt-sidebar-trigger-split" data-pt-app-update="${esc(ver)}">
         <button type="button" class="pt-sidebar-update-icon ${iconCls}" data-pt-action="${iconAction}" data-pt-app-ver="${esc(ver)}" title="${esc(iconTip)}" aria-label="${esc(iconTip)}">${iconSvg}</button>
         <button type="button" class="pt-sidebar-trigger-main" data-pt-action="open-dashboard" title="${esc(triggerTitle)}" aria-label="${esc(triggerTitle)}">${bodyHtml}</button>
         ${progressLineHtml}

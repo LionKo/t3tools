@@ -71,13 +71,23 @@ test('live polls preserve controls, numeric column positions and step scroll', t
         Object.assign(live.context, {liveTps: 128, ttftMs: 10500, cacheHitPercent: 100, usedPercent: 100, cacheRemainingMs: 0});
         Object.assign(live.todayUsage, {totalTokens: 1500000, costUsd: 10.23, requests: 2});
         await poll();
-        return {
+        const checks = {
           before, after: measure(), keptFocus, updatedTip, keptIcon: icon.isConnected,
           expired: !tip.querySelector('.pt-usage-tip-tag'),
           speed: bar.querySelector('[data-usage="speed"] .pt-usage-value').textContent,
           keptButton: sidebar.activeElement === button, updatedCost: button.title.includes('$10.23'),
           scroll: overview.querySelector('.pt-step-list').scrollTop
         };
+        const aside = sidebar.host.parentElement;
+        checks.sidebarSizes = [[256, ''], [192, '8px'], [320, '10px']].map(([width, inset]) => {
+          aside.style.width = width + 'px';
+          aside.style.setProperty('--sidebar-content-inset', inset);
+          const bounds = aside.getBoundingClientRect();
+          const rect = button.getBoundingClientRect();
+          const fits = [...sidebar.querySelectorAll('.pt-sidebar-metric')].every(el => el.scrollWidth <= el.clientWidth);
+          return [rect.left - bounds.left, bounds.right - rect.right, fits];
+        });
+        return checks;
       })().then(data => result.textContent = JSON.stringify(data))
         .catch(error => result.textContent = error.stack)
         .finally(() => window.__t3Tools?.dispose());
@@ -93,6 +103,7 @@ test('live polls preserve controls, numeric column positions and step scroll', t
   assert.deepEqual(after, before);
   assert.deepEqual(checks, {
     keptFocus: true, updatedTip: true, keptIcon: true, expired: true, speed: '128tok/s',
-    keptButton: true, updatedCost: true, scroll: 40
+    keptButton: true, updatedCost: true, scroll: 40,
+    sidebarSizes: [[4, 4, true], [4, 4, true], [5, 5, true]]
   });
 });
