@@ -313,7 +313,6 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
         <button type="button" class="nav-item" data-view="quotas">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.5"/><path d="M10 10V5.5M10 10l3.2 2"/></svg>
           <span>账号额度</span>
-          <span class="nav-badge" id="nav-badge-quotas">0</span>
         </button>
         <button type="button" class="nav-item" data-view="models">
           <svg class="nav-ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16V9M8 16V5M12 16v-5M16 16V7"/></svg>
@@ -636,7 +635,6 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
       const sideT3LaunchIc = document.getElementById('side-t3-launch-ic');
       const sideT3LaunchText = document.getElementById('side-t3-launch-text');
       let t3LaunchBusy = false;
-      const badgeQuotasEl = document.getElementById('nav-badge-quotas');
       const badgeAnomEl = document.getElementById('nav-badge-anomalies');
       const sideUpdateDotEl = document.getElementById('side-update-dot');
       const updateBannerEl = document.getElementById('pt-app-update-banner');
@@ -1146,14 +1144,6 @@ export function buildFallbackHtml({ version = '0.1.0', apiBase = '', authToken =
 
       function syncNavBadges() {
         if (!dashData) return;
-        const qSum = getQuotaGroupsSummary(dashData.quotas);
-        if (badgeQuotasEl) {
-          badgeQuotasEl.textContent = String(qSum.totalAccounts || 0);
-          badgeQuotasEl.setAttribute(
-            'data-tone',
-            qSum.criticalAccounts > 0 ? 'danger' : qSum.warningAccounts > 0 ? 'warning' : qSum.readyAccounts > 0 ? 'success' : 'muted'
-          );
-        }
         const anomTotal = dashData.anomalySummary?.total || 0;
         if (badgeAnomEl) {
           badgeAnomEl.textContent = anomTotal > 0 ? String(anomTotal) : '';

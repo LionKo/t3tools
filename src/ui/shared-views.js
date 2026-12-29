@@ -8814,14 +8814,6 @@ function renderDashboardHtml(data, uiState, {
   const rawTab = uiState?.tab || 'overview';
   const tab = PT_VIEW_TITLES[rawTab] ? rawTab : 'overview';
   const anomalySummary = data?.anomalySummary || { total: 0, excludedCompactions: 0 };
-  const quotaSummary = getQuotaGroupsSummary(data?.quotas);
-  const quotaBadgeTone = quotaSummary.criticalAccounts > 0
-    ? 'danger'
-    : quotaSummary.warningAccounts > 0
-      ? 'warning'
-      : quotaSummary.readyAccounts > 0
-        ? 'success'
-        : 'muted';
 
   const errSummary = data?.errorInsights?.summary || {};
   const statusAlerts = statusData?.alerts || null;
@@ -8890,7 +8882,6 @@ function renderDashboardHtml(data, uiState, {
             <button type="button" class="nav-item${tab === 'quotas' ? ' active' : ''}" data-pt-tab="quotas">
               <svg class="nav-ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.5"/><path d="M10 10V5.5M10 10l3.2 2"/></svg>
               <span>账号额度</span>
-              <span class="nav-badge" data-tone="${quotaBadgeTone}">${quotaSummary.totalAccounts}</span>
             </button>
             <button type="button" class="nav-item${tab === 'models' ? ' active' : ''}" data-pt-tab="models">
               <svg class="nav-ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16V9M8 16V5M12 16v-5M16 16V7"/></svg>

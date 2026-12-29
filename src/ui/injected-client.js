@@ -129,7 +129,8 @@
       'focusThread','ackErrors','resolveErrors','testAlert','checkRuntimeUpdates',
       'checkAppUpdate','installAppUpdate','skipAppUpdate','triggerMultiMachineSync','clearRemoteSyncData',
       'getRemoteBridgePairingCode','rotateRemoteBridgeToken','parseRemoteBridgePairingCode',
-      'testRemoteBridgePeer','upsertRemoteBridgePeer','renameRemoteBridgePeer','removeRemoteBridgePeer','toggleRemoteBridgePeer'
+      'testRemoteBridgePeer','upsertRemoteBridgePeer','renameRemoteBridgePeer','removeRemoteBridgePeer','toggleRemoteBridgePeer',
+      'applyCodexPrewarm','triggerCodexPrewarm'
     ].includes(action)) {
       const path = {
         focusThread: '/api/t3/focus-thread',
@@ -149,7 +150,9 @@
         upsertRemoteBridgePeer: '/api/remote-bridge/peers/upsert',
         renameRemoteBridgePeer: '/api/remote-bridge/peers/rename',
         removeRemoteBridgePeer: '/api/remote-bridge/peers/remove',
-        toggleRemoteBridgePeer: '/api/remote-bridge/peers/toggle'
+        toggleRemoteBridgePeer: '/api/remote-bridge/peers/toggle',
+        applyCodexPrewarm: '/api/codex/prewarm/apply',
+        triggerCodexPrewarm: '/api/codex/prewarm/trigger'
       }[action];
       const res = await http(apiBase + path,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(params)});
       const json = await res.json();

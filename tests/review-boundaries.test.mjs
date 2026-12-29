@@ -77,12 +77,15 @@ test('Codex chooses the latest live context across rollouts of a session', t => 
   assert.equal(adapter.readLiveContext('same').lastRequestAtMs,Date.UTC(2026,1,1,1,20));
 });
 
-test('injected HTTP dashboard applies settings, authenticates forced refresh and stays disposed', async () => {
+test('injected HTTP dashboard authenticates Codex prewarm and forced refresh and stays disposed', async () => {
   const mounted = new Map(), events = [], timers = new Map();
-  let click;
+  let click, change;
   const element = () => ({
     style:{setProperty(){}}, setAttribute(){},
-    addEventListener(name, fn){if(name==='click' && fn.name==='onDashboardClick') click=fn;},
+    addEventListener(name, fn){
+      if(name==='click' && fn.name==='onDashboardClick') click=fn;
+      if(name==='change' && fn.name==='onDashboardChange') change=fn;
+    },
     querySelector(){return null;},
     querySelectorAll(){return [];}, attachShadow(){return {append(){}};},
     appendChild(el){el.isConnected=true; mounted.set(el.id,el); el.parentElement=this;},
@@ -116,7 +119,18 @@ test('injected HTTP dashboard applies settings, authenticates forced refresh and
   assert.ok(events.some(e=>e.url.includes('/api/dashboard-snapshot?')));
   assert.ok(events.some(e=>e.url.includes('/api/dashboard?')));
   assert.equal(events.some(e=>e.url.endsWith('/api/sync')), false);
-  await click({target:{closest:s=>s==='[data-pt-action]'?{getAttribute:()=> 'refresh'}:null}});
+  const clickAction = action => click({target:{closest:s=>s==='[data-pt-action]'?{getAttribute:()=>action}:null}});
+  await change({target:{dataset:{codexPrewarmSetting:'enabled'},checked:true}});
+  await clickAction('trigger-codex-prewarm');
+  for (const [path, body] of [['apply', {enabled:true}], ['trigger', {force:true}]]) {
+    const request = events.find(e => e.url.endsWith('/api/codex/prewarm/' + path));
+    assert.ok(request, 'Missing Codex prewarm request: ' + path);
+    assert.equal(request.options.method, 'POST');
+    assert.equal(request.options.headers['X-T3Tools-Token'], 'fixture');
+    assert.equal(request.options.headers['Content-Type'], 'application/json');
+    assert.deepEqual(JSON.parse(request.options.body), body);
+  }
+  await clickAction('refresh');
   await delay(0);
   const sync = events.find(e=>e.url.endsWith('/api/sync')).options;
   assert.equal(sync.headers['X-T3Tools-Token'],'fixture');

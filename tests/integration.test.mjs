@@ -191,13 +191,12 @@ test('assembled client bundle has valid JS syntax and handles desktop Requests t
     }
   };
 
-  // Overview tab uses the unified sidebar App Shell layout + quick all-accounts strip + Quotas nav badge
+  // Overview tab uses the unified sidebar App Shell layout + quick all-accounts strip (no Quotas nav badge)
   const overviewDashHtml = renderDashboard(sampleDash, { tab: 'overview' });
   assert.ok(overviewDashHtml.includes('class="app-shell"'));
   assert.ok(overviewDashHtml.includes('class="app-side"'));
   assert.ok(overviewDashHtml.includes('class="app-top"'));
-  assert.ok(overviewDashHtml.includes('<span>账号额度</span>'));
-  assert.ok(overviewDashHtml.includes('data-tone="warning">3</span>'));
+  assert.match(overviewDashHtml, /<span>账号额度<\/span>\s*<\/button>/);
   assert.ok(overviewDashHtml.includes('pt-quota-strip'));
   assert.ok(overviewDashHtml.includes('work'));
   assert.ok(overviewDashHtml.includes('codex'));
@@ -501,6 +500,8 @@ test('end-to-end daemon: pending nativeThreadRef resolution, unresolved desktop 
     assert.ok(html.includes('html[data-theme="light"]'));
     assert.ok(html.includes('"theme":"light"'));
     assert.ok(html.includes('id="pt-boot-config"'));
+    assert.match(html, /<span>账号额度<\/span>\s*<\/button>/);
+    assert.doesNotMatch(html, /nav-badge-quotas/);
     assert.equal(html.includes('id="live-thread-picker"'), false);
     assert.equal(html.includes('id="view-live"'), false);
     assert.equal(html.includes('实时监控'), false);
